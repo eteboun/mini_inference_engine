@@ -3,26 +3,14 @@ from datetime import datetime
 from pathlib import Path
 
 import torch
-from transformers import AutoModelForCausalLM
 
-from attn.core import use_triton_attention
 from benchmark.report import environment, git_state
-from common import MODEL_ID
+from feature_bench.html_report import render_report
 from kv_cache.storage import KVStorage
 
 
-RESULTS_DIR = Path(__file__).resolve().parent / "results"
-TOKEN_THRESHOLD_RESULTS_DIR = RESULTS_DIR / "token_threshold"
 PAGE_SIZE = 16
 KV_CAPACITY = 32768
-
-
-def load_model():
-    model = AutoModelForCausalLM.from_pretrained(
-        MODEL_ID, dtype=torch.float16
-    ).to("cuda").eval()
-    use_triton_attention(model)
-    return model
 
 
 def build_kv(model, n_slots: int) -> KVStorage:
@@ -46,18 +34,30 @@ def assign_pages(kv: KVStorage, slot_ids: list[int], pages_per_slot: int, contex
         kv.lens[slot] = context
 
 
-def save_report(name: str, title: str, settings: dict, tables: list[dict], results_dir: Path = RESULTS_DIR) -> Path:
+def save_report(
+        name: str, title: str, settings: dict, tables: list[dict], results_dir: Path,
+        records: list | None = None
+) -> Path:
     results_dir.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
     path = results_dir / f"{now:%Y%m%d-%H%M%S}_{name}.json"
+    report = {
+        "title": title,
+        "benchmark": name,
+        "timestamp": now.isoformat(timespec="seconds"),
+        "git": git_state(),
+        "env": environment("ours"),
+        "settings": settings,
+        "tables": tables,
+    }
+    if records is not None:
+        report["records"] = records
     with open(path, "w") as f:
-        json.dump({
-            "title": title,
-            "benchmark": name,
-            "timestamp": now.isoformat(timespec="seconds"),
-            "git": git_state(),
-            "env": environment("ours"),
-            "settings": settings,
-            "tables": tables,
-        }, f)
+        json.dump(report, f)
+
+    html_path = path.with_suffix(".html")
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(render_report(report))
+    print(f"saved: {html_path}")
+
     return path

@@ -6,29 +6,21 @@ import subprocess
 import sys
 from pathlib import Path
 
-from transformers import AutoTokenizer, GenerationConfig
+from transformers import AutoTokenizer
 
 from benchmark.metrics import summarize
 from benchmark.reference import load_references
 from benchmark.report import create_run_dir, save_report, write_run_html
-from benchmark.serve import OursServer, Server, VllmServer
+from benchmark.serve import ENGINES, QUANTIZATION, build_server, load_eos_token_ids
 from benchmark.workload import WorkloadInfo, build_workload, poisson_arrivals
 from common import MODEL_ID
-
-
-def load_eos_token_ids(tokenizer) -> set[int]:
-    eos = GenerationConfig.from_pretrained(MODEL_ID).eos_token_id
-    if eos is None:
-        eos = tokenizer.eos_token_id
-    if isinstance(eos, int):
-        eos = [eos]
-    return set(eos)
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--title", required=True)
-    parser.add_argument("--engines", nargs="+", choices=["ours", "vllm"], default=["ours", "vllm"])
+    parser.add_argument("--model", default=MODEL_ID)
+    parser.add_argument("--engines", nargs="+", choices=ENGINES, default=["ours", "vllm"])
     parser.add_argument("--kinds", nargs="+", choices=["short", "long", "mixed"], default=["short", "long", "mixed"])
     parser.add_argument("--rates", type=float, nargs="+", default=[4.0, 8.0, float("inf")])
     parser.add_argument("--repeats", type=int, default=3)
@@ -40,7 +32,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--n-slots", type=int, default=33)
     parser.add_argument("--page-size", type=int, default=16)
     parser.add_argument("--token-budget", type=int, default=1024)
-    parser.add_argument("--worker-engine", choices=["ours", "vllm"], default=None)
+    parser.add_argument("--vllm-gpu-memory-utilization", type=float)
+    parser.add_argument("--vllm-max-model-len", type=int)
+    parser.add_argument("--worker-engine", choices=ENGINES, default=None)
     parser.add_argument("--run-dir", type=Path, default=None)
     return parser.parse_args()
 
@@ -49,8 +43,8 @@ def run_engine(args: argparse.Namespace) -> None:
     engine: str = args.worker_engine
     run_dir: Path = args.run_dir
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
-    eos_token_ids = load_eos_token_ids(tokenizer)
+    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    eos_token_ids = load_eos_token_ids(args.model, tokenizer)
 
     workloads: dict[str, tuple[list[list[int]], WorkloadInfo, list[list[int]]]] = {}
     for kind in args.kinds:
@@ -61,17 +55,14 @@ def run_engine(args: argparse.Namespace) -> None:
             seed=args.seed
         )
         references = load_references(
+            model_id=args.model,
             requests=requests,
             eos_token_ids=eos_token_ids,
             max_new_tokens=args.max_new_tokens
         )
         workloads[kind] = requests, info, references
 
-    server: Server = (
-        OursServer(args, eos_token_ids)
-        if engine == "ours"
-        else VllmServer(args, eos_token_ids)
-    )
+    server = build_server(engine, args, eos_token_ids)
 
     warmup_requests, _ = build_workload(
         tokenizer=tokenizer,
@@ -85,13 +76,19 @@ def run_engine(args: argparse.Namespace) -> None:
     )
 
     settings = {
+        "model": args.model,
         "n_requests": args.n_requests,
         "max_new_tokens": args.max_new_tokens,
         "n_slots": args.n_slots,
         "page_size": args.page_size,
         "token_budget": args.token_budget,
         "prompt_seed": args.seed,
+        "quantization": QUANTIZATION.get(engine),
     }
+
+    if engine.startswith("vllm"):
+        settings["vllm_gpu_memory_utilization"] = args.vllm_gpu_memory_utilization
+        settings["vllm_max_model_len"] = args.vllm_max_model_len
 
     configs = list(itertools.product(range(args.repeats), args.kinds, args.rates))
     random.Random(args.seed).shuffle(configs)

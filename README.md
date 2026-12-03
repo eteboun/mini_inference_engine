@@ -17,17 +17,20 @@ model, and a serving benchmark with Poisson arrivals compares the two.
 | `kernels/prefill_attention.py` | Varlen GQA mixed attention: chunked prefill and decode in one kernel |
 | `attn/core.py` | Kernel host functions, `triton_op` wrappers, `TritonQwen2Attention` replacing HF `Qwen2Attention` |
 | `attn/metadata.py` | Attention metadata passed to the forward (slot ids, `cu_seqlens`, pages/offsets) |
+| `model_loader.py` | `build_model`: loads HF eager attention for reference experiments or merged Q/K/V and paged Triton attention for serving, with optional fp8 calibration |
+| `quant/` | fp8 projections: `Fp8Linear` (`torch._scaled_mm`), `use_fp8`, and calibration of the input scales |
 | `piecewise/` | Piecewise `torch.compile` backend: splits the graph at attention, captures the other pieces as CUDA graphs |
 | `kv_cache/storage.py` | Paged KV pool, block table, per-slot length and last generated token |
 | `scheduler/scheduler.py` | Thread-based scheduler: queue, token budget, page allocation, preemption |
+| `scheduler/executor.py` | Loads the model, prepares the KV cache and CUDA graphs, and dispatches each batch |
 | `scheduler/models.py` | Per-request state and results (`Request`, `RequestResult`), and init and run statistics (`Tracker`) |
 | `scheduler/decode_module.py` | Pure decode forward captured as a CUDA graph |
 | `scheduler/mixed_module.py` | Varlen (prefill + decode) forward: `FullMixedModule` (whole-forward CUDA graph) and `PiecewiseMixedModule` (piecewise CUDA graphs) |
 | `scheduler/graph_backend.py` | `FullGraphBackend` (batch size x token count grid) and `PiecewiseGraphBackend` (token count buckets) |
 | `benchmark/` | Serving benchmark against vLLM (`python -m benchmark`): workloads, clients, metrics, HF greedy reference, reports |
-| `feature_bench/` | Benchmarks of individual features, separate from the vLLM comparison; results in `feature_bench/results/` as JSON and HTML. The token threshold measurements are together in `feature_bench/results/token_threshold/` |
+| `feature_bench/` | Benchmarks of individual features, separate from the vLLM comparison. One folder per feature (`token_threshold/`, `piecewise/`, `fp8/`), each with its scripts and a `results/` folder of JSON and HTML reports. `datasets/gsm8k/` holds the GSM8K test set (MIT) |
 | `vllm_baseline/` | vLLM engine for the same model and benchmark |
-| `results/` | One timestamped folder per benchmark run; `results/reference/` caches HF outputs. The loose JSON files and `results/obsolete/` come from the previous benchmark |
+| `results/` | One timestamped folder per benchmark run; `results/reference/<model>/` caches HF outputs per model. The loose JSON files and `results/obsolete/` come from the previous benchmark |
 | `main.py`, `common.py` | Single-prompt measurement helpers (currently only run vLLM) |
 
 ## Architecture
@@ -105,8 +108,8 @@ under `fullgraph=True`. This is why every entry, including `B = 1`, is compiled 
 
 ### Scheduler (`scheduler/scheduler.py`)
 
-`Scheduler.call(prompts)` returns one `Future` per prompt; `loop()` runs in a separate
-thread. The result is `(new_tokens, t_arrival, t_first, t_end)`.
+`Scheduler.call(prompt)` takes one tokenized prompt and returns a `Future`. `loop()` runs
+in a separate thread. `GeneralStats` groups scheduler and executor counters for the report.
 
 Each step:
 
@@ -117,8 +120,8 @@ Each step:
 2. **Admit new requests** (`_accept_requests`): if budget and free slots/pages remain,
    preempted requests are taken first, then queued ones, and pages are allocated for their
    first chunk.
-3. **Forward** (`_process_slots`): slots that received budget go through the decode or the
-   mixed module.
+3. **Forward** (`_process_slots`): the scheduler passes active slots and their token chunks to
+   the executor, which selects decode, full mixed, or piecewise mixed and runs the forward pass.
 4. **State update** (`_refresh_slots`): `kv_len` grows by the budget. The token produced by
    an unfinished prefill chunk is discarded. Requests that hit EOS or `max_new_tokens` have
    their Future resolved and their pages returned to the pool.
@@ -150,11 +153,17 @@ results/<timestamp>/
   results_vllm/
 ```
 
-Main arguments: `--title` (required), `--engines` (`ours vllm`), `--kinds` (`short long mixed`),
+Main arguments: `--title` (required), `--model` (`Qwen/Qwen2.5-0.5B-Instruct`), `--engines` (`ours vllm`), `--kinds` (`short long mixed`),
 `--rates` (`4 8 inf` requests/s), `--repeats` (3), `--n-requests` (500), `--trim` (0.05),
 `--warmup-requests` (16), `--max-new-tokens` (128), `--n-slots` (33), `--page-size` (16),
 `--token-budget` (1024). vLLM gets `max_num_seqs = n_slots - 1` and
-`max_num_batched_tokens = token_budget`.
+`max_num_batched_tokens = token_budget`. `--engines` also accepts `ours-fp8` (fp8 projections with
+calibrated input scales, see fp8 projections below) and `vllm-fp8` (vLLM with
+`quantization="fp8_per_tensor"`).
+
+Use `--vllm-gpu-memory-utilization` and `--vllm-max-model-len` to override the vLLM memory
+budget and sequence length limit. For example, the Qwen2.5-1.5B-Instruct check on an 8 GiB GPU
+used `--vllm-gpu-memory-utilization 0.7 --vllm-max-model-len 2048`.
 
 `n_slots` can be at most one more than the largest bucket (32); slot 0 is the padding slot,
 so at most 32 requests run at once. `token_budget` must be above 128 and a multiple of 32.
@@ -171,39 +180,66 @@ so at most 32 requests run at once. `token_budget` must be above 128 and a multi
   except at `rate=inf`.
 - Latency is measured from the planned arrival. `send_lag` shows how late the client sent a
   request, and `ttft_engine` excludes it.
+  The vLLM adapter submits requests through `AsyncLLM` and reads streamed token outputs.
 
 **Accuracy**: before serving, each prompt is generated once with HF (batch 1, greedy,
-`repetition_penalty=1.0`) and cached in `results/reference/`. Reports give the number of
+`repetition_penalty=1.0`) and cached in `results/reference/<model>/`. Reports give the number of
 requests identical to the reference (`exact`) and the mean share of tokens matching up to the
 first difference (`match ratio`), using every request; trailing EOS tokens are ignored. The
 reference also runs in fp16.
 
+The custom engine's **Mixed steps by real token count** table shows how many mixed steps
+processed each token count before bucket padding.
+
+### Terminal chat
+
+Run `python chat.py` to chat with the custom engine. Add `--fp8` to use fp8 projections
+or `--max-new-tokens` to change the response limit (128 by default). The model and CUDA graphs
+are prepared at startup. Each turn reuses the conversation history as part of the next prompt.
+Type `/reset` to clear it or `/exit` to quit.
+
 ### Feature benchmarks (`feature_bench/`)
 
-Each benchmark writes a JSON report; `html_report` turns reports into HTML tables:
+Each benchmark writes a JSON and an HTML report to the `results/` folder of its feature:
 
 ```bash
-python -m feature_bench.piecewise_vs_full --title "<what this run tests>"
-python -m feature_bench.step_time --title "<what this run tests>" --token-counts 64 128 256
-python -m feature_bench.full_graph_token_jump --title "<what this run tests>" --token-counts 128 129
-python -m feature_bench.gemm_token_steps --title "<what this run tests>" --token-counts 128 129 130
-python -m feature_bench.html_report feature_bench/results/<report>.json
+python -m feature_bench.piecewise.piecewise_vs_full --title "<what this run tests>"
+python -m feature_bench.token_threshold.step_time --title "<what this run tests>" --token-counts 64 128 256
+python -m feature_bench.token_threshold.full_graph_token_jump --title "<what this run tests>" --token-counts 128 129
+python -m feature_bench.token_threshold.gemm_token_steps --title "<what this run tests>" --token-counts 128 129 130
+python -m feature_bench.fp8.fp8_gemm --title "<what this run tests>" --token-counts 16 64 128
+python -m feature_bench.fp8.decode_kernels --title "<what this run tests>"
+python -m feature_bench.fp8.correctness --title "<what this run tests>"
+python -m feature_bench.fp8.gsm8k --title "<what this run tests>" --engines ours ours-fp8 vllm vllm-fp8
 ```
 
 - `piecewise_vs_full`: runs the same inputs through full graph and piecewise mixed modules and
   compares the logits.
 - `step_time`: times `replay()` of both modules for each batch size and token count, with one
   process per token count to keep memory use low.
+  Use `--model` to choose the checkpoint. `--token-counts` specifies real input tokens.
+  `--full-bucket` fixes the full graph bucket size, and `--piecewise-bucket-step` rounds
+  piecewise buckets up to the given multiple. By default both bucket sizes match the input size.
 - `full_graph_token_jump`: compares exactly two token counts on `FullMixedModule` for each batch size,
   with one process per token count: `replay()` time as in `step_time`, then kernel times from
-  `torch.profiler`. Writes its HTML report itself.
+  `torch.profiler`.
 - `gemm_token_steps`: runs each projection of the first layer alone (`F.linear` on a random
   input, compiled and captured as a CUDA graph) for each token count: `replay()` time, kernel
-  times, and `grid` and `block` of each kernel from the Chrome trace. Writes its HTML report
-  itself.
-
-`step_time`, `full_graph_token_jump` and `gemm_token_steps` write to
-`feature_bench/results/token_threshold/`.
+  times, and `grid` and `block` of each kernel from the Chrome trace.
+- `fp8_gemm`: runs each projection of the first layer alone as fp16 `F.linear` and as fp8
+  `torch._scaled_mm`, compiled and captured as a CUDA graph, with three fp8 variants: the
+  multiply alone, input quantization with a fixed scale, and with a scale computed each call.
+- `decode_kernels`: times `replay()` of `DecodeModule` for each batch bucket and gives its kernel
+  times, for the fp16 model and the fp8 model with fixed scales, with one process per model.
+- `correctness`: compares eager mixed and eager decode logits at B=1 and B=4 against plain HF fp16 on
+  sequences generated by HF, with the fp8 projections enabled by group, and reports inputs and
+  weights of each fp8 projection.
+- `gsm8k`: answers the GSM8K test questions through each engine's server (all arriving at once,
+  greedy, `max_new_tokens=1024`, one process per engine). The prompt asks for the final answer in
+  `oxed{}`; the answer is the first number after the last `oxed{`, else the last number. Reports
+  accuracy, answers cut at `max_new_tokens`, throughput, init components, and per-question
+  comparisons of engine pairs with an exact McNemar test, with and without the cut answers.
+  `--limit` takes only the first questions.
 
 ## Results
 
@@ -230,8 +266,9 @@ the mean of 3 repeats; times are in ms. Full results for every configuration are
   ranges of the 3 repeats do not overlap.
 - At rates 4 and 8, throughput equals the offered load on both engines. Ours has lower tpot
   (about 15-20%) and e2e (about 15-25%).
-- `send_lag` p99 at rates 4 and 8 is about 2 ms for ours and 13-30 ms for vLLM. TTFT measured
-  from the actual submission (`ttft_engine`) also differs: 10.2 | 28.1 ms on `short` at rate 4.
+- With the synchronous vLLM adapter used for this run, `send_lag` p99 at rates 4 and 8 was
+  about 2 ms for ours and 13-30 ms for vLLM. TTFT from actual submission (`ttft_engine`) was
+  10.2 | 28.1 ms on `short` at rate 4.
 - Both engines match the HF reference on about 84-89% of requests, with no consistent winner
   except `short` at `inf`.
 - There were no preemptions. Step counts per backend are in the report.
@@ -382,12 +419,103 @@ Each projection alone (`gemm_token_steps`), total kernel time per call in us:
 | QKV | `[32, 5, 1]` | `[9, 3, 1]` |
 | o_proj | `[14, 2, 1]` | `[40, 4, 1]` |
 
-Reports are in `feature_bench/results/token_threshold/`: `20261104-084454` (forward at 128 and
+Reports are in `feature_bench/token_threshold/results/`: `20261104-084454` (forward at 128 and
 129), `20261103-203424` (forward at 128 and 132), `20261103-204246` (each projection alone) and
 `20261103-211327` (`grid` and `block`). They were taken from uncommitted code on top of `02058ce`
 and are marked as dirty.
 
+### fp8 projections
+
+`build_model` (`model_loader.py`) loads the HF model. The serving path merges Q/K/V into one
+projection and uses paged Triton attention. With `quantization="fp8"`
+it then replaces the merged Q/K/V, `o_proj`, `gate_proj`, `up_proj` and `down_proj` with
+`Fp8Linear`. The largest input of each projection is recorded while generating from 16 calibration
+prompts that are separate from the benchmark prompts (`quant/calibration.py`). Input scales are
+that value / 448, times 1.1, and stay fixed afterwards. `lm_head`, attention and KV stay fp16.
+
+Decode forward at each batch bucket (`decode_kernels`, KV context of 256 tokens), per replay in
+ms, `fp16 | fp8`. `matmul, 24+ calls` are the kernels called at least 24 times per replay:
+
+| B | replay | total kernel time | matmul, 24+ calls |
+|---|---|---|---|
+| 1 | 4.653 \| 3.101 | 4.682 \| 3.111 | 3.333 \| 1.729 |
+| 2 | 4.516 \| 3.247 | 4.536 \| 3.193 | 3.165 \| 1.771 |
+| 4 | 4.587 \| 3.275 | 4.588 \| 3.218 | 3.175 \| 1.755 |
+| 8 | 4.689 \| 3.362 | 4.701 \| 3.311 | 3.200 \| 1.775 |
+| 16 | 4.915 \| 3.532 | 4.917 \| 3.459 | 3.247 \| 1.778 |
+| 32 | 5.316 \| 3.854 | 5.281 \| 3.798 | 3.271 \| 1.817 |
+
+Calibration took 39 s. Reports are in `feature_bench/fp8/results/`: `20261104-132929` (above),
+`20261104-104104` and `20261104-105012` (each projection alone). They were taken from uncommitted
+code on top of `6eadcfa` and are marked as dirty.
+
+Logits against plain HF fp16 (`correctness`, run `20261105-205850`, uncommitted code on top of
+`542e1cc`): 32 prompts of each kind, `max_new_tokens=128`. For `n` tokens generated by HF, an eager
+mixed forward takes the prompt and the first `n // 2` tokens, then eager decode steps take the rest
+one by one on the same KV, with HF tokens as input. Each generated token is compared once, on the
+path that predicts it. At B=4 four sequences share each step, and decode uses buckets 4, 2 and 1 as
+sequences finish. CUDA graphs and the scheduler are not part of this test. Values are
+`short | long`; KL and TV are per position.
+
+| variant | path | B | top-1 agreement (%) | KL mean | TV mean |
+|---|---|---|---|---|---|
+| `fp16` | mixed | 1 | 99.86 \| 99.88 | 0.00001 \| 0.00002 | 0.0014 \| 0.0015 |
+| `fp16` | mixed | 4 | 100.00 \| 99.82 | 0.00001 \| 0.00001 | 0.0013 \| 0.0015 |
+| `fp16` | decode | 1 | 100.00 \| 100.00 | 0.00002 \| 0.00001 | 0.0016 \| 0.0014 |
+| `fp16` | decode | 4 | 100.00 \| 100.00 | 0.00002 \| 0.00001 | 0.0016 \| 0.0014 |
+| `fp8_qkv` | mixed | 1 | 96.26 \| 96.88 | 0.00408 \| 0.00542 | 0.0243 \| 0.0286 |
+| `fp8_qkv` | mixed | 4 | 96.60 \| 96.76 | 0.00411 \| 0.00547 | 0.0241 \| 0.0286 |
+| `fp8_qkv` | decode | 1 | 97.52 \| 97.14 | 0.00472 \| 0.00538 | 0.0290 \| 0.0275 |
+| `fp8_qkv` | decode | 4 | 97.02 \| 96.95 | 0.00477 \| 0.00554 | 0.0289 \| 0.0276 |
+| `fp8_o_proj` | mixed | 1 | 97.48 \| 98.80 | 0.00149 \| 0.00162 | 0.0147 \| 0.0158 |
+| `fp8_o_proj` | mixed | 4 | 96.94 \| 98.56 | 0.00145 \| 0.00176 | 0.0143 \| 0.0165 |
+| `fp8_o_proj` | decode | 1 | 98.94 \| 98.19 | 0.00175 \| 0.00174 | 0.0174 \| 0.0159 |
+| `fp8_o_proj` | decode | 4 | 99.29 \| 98.32 | 0.00170 \| 0.00169 | 0.0173 \| 0.0156 |
+| `fp8_mlp` | mixed | 1 | 94.96 \| 95.14 | 0.01030 \| 0.01121 | 0.0390 \| 0.0416 |
+| `fp8_mlp` | mixed | 4 | 94.69 \| 95.86 | 0.01029 \| 0.01029 | 0.0391 \| 0.0402 |
+| `fp8_mlp` | decode | 1 | 95.25 \| 95.02 | 0.01080 \| 0.01023 | 0.0433 \| 0.0391 |
+| `fp8_mlp` | decode | 4 | 95.32 \| 95.58 | 0.01104 \| 0.01007 | 0.0438 \| 0.0385 |
+| `fp8` | mixed | 1 | 95.30 \| 94.42 | 0.01527 \| 0.01740 | 0.0471 \| 0.0519 |
+| `fp8` | mixed | 4 | 95.30 \| 94.42 | 0.01527 \| 0.01740 | 0.0471 \| 0.0519 |
+| `fp8` | decode | 1 | 94.33 \| 93.90 | 0.01691 \| 0.01793 | 0.0549 \| 0.0517 |
+| `fp8` | decode | 4 | 93.55 \| 94.46 | 0.01750 \| 0.01771 | 0.0564 \| 0.0510 |
+
+`fp16` uses no fp8. `fp8_qkv`, `fp8_o_proj` and `fp8_mlp` use fp8 only in Q/K/V, in `o_proj` and in
+`gate_proj`, `up_proj` and `down_proj`; `fp8` uses it in all of them. Each fp8 variant has its own
+calibration. The `fp8` mixed rows for B=1 and B=4 are equal at full precision in the report, for both
+kinds. The report also gives input range, clamped inputs, inputs and weights below the normal range
+of fp8 and the error of each projection for the same input. `20261104-224611` is an earlier run that
+compared only one mixed forward per sequence.
+
+GSM8K test set, 1319 questions (`gsm8k`, run `20261107-115603`, uncommitted code on top of
+`0b704eb`, under WSL): greedy, `max_new_tokens=1024`, 32 concurrent requests, `token_budget=1024`,
+all questions arriving at once. `vllm-fp8` is vLLM with `quantization="fp8_per_tensor"`.
+
+| engine | correct | accuracy | cut at max_new_tokens | mean generated tokens | generated tokens/s | init (s) |
+|---|---|---|---|---|---|---|
+| `ours` | 650 | 49.3% | 18 | 317 | 4147 | 801 |
+| `ours-fp8` | 626 | 47.5% | 18 | 320 | 5091 | 2136 |
+| `vllm` | 652 | 49.4% | 22 | 319 | 3208 | 140 |
+| `vllm-fp8` | 619 | 46.9% | 28 | 324 | 3715 | 120 |
+
+| pair | both correct | first only | second only | McNemar p (all) | McNemar p (neither cut) |
+|---|---|---|---|---|---|
+| `ours` / `ours-fp8` | 510 | 140 | 116 | 0.150 | 0.115 |
+| `vllm` / `vllm-fp8` | 504 | 148 | 115 | 0.048 | 0.060 |
+| `ours` / `vllm` | 643 | 7 | 9 | 0.804 | 0.804 |
+| `ours-fp8` / `vllm-fp8` | 501 | 125 | 118 | 0.700 | 0.846 |
+
+- No answer cut at `max_new_tokens` was correct. Ours had no preemptions; vLLM's are not recorded.
+- The computer was in use during the run. The `ours-fp8` init includes 39 s of calibration; its
+  full graph backend took 1472 s, against 464 s for `ours`.
+- `20261106-132538` is an earlier run of `ours` and `ours-fp8` only, on Windows, with the same
+  settings: 653 and 637 correct (p = 0.35). `20261106-124800` used `max_new_tokens=512`.
+
 ## Known gaps
+
+- The serving benchmark has been run with fp8 only as a smoke test (`results/20261106-141214`,
+  32 requests).
+- fp8 answer quality is measured only on GSM8K, with one model.
 
 - The token threshold was measured with a fixed KV context of 256 tokens and timing only
   the replay; the 0.1-0.3 ms that remains above 128 tokens is not broken down.

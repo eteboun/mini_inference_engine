@@ -40,6 +40,7 @@ class ComponentInitStats:
 @dataclass
 class InitStats:
     total_seconds: float = 0.0
+    calibration_seconds: float | None = None
     model: ComponentInitStats | None = None
     kv_cache: ComponentInitStats | None = None
     piecewise: ComponentInitStats | None = None
@@ -47,18 +48,29 @@ class InitStats:
 
 
 @dataclass
-class RunStats:
-    decode_steps: Counter = field(default_factory=Counter)
-    full_mixed_steps: Counter = field(default_factory=Counter)
-    piecewise_mixed_steps: Counter = field(default_factory=Counter)
-    batch_sizes: Counter = field(default_factory=Counter)
+class CudaGraphExecutorStats:
+    mixed_token_counts: Counter[int] = field(default_factory=Counter)
+    batch_sizes: Counter[int] = field(default_factory=Counter)
+    decode_steps: Counter[int] = field(default_factory=Counter)
+    full_mixed_steps: Counter[tuple[int, int]] = field(default_factory=Counter)
+    piecewise_mixed_steps: Counter[int] = field(default_factory=Counter)
     tokens: int = 0
     bucket_tokens: int = 0
+
+
+@dataclass
+class SchedulerStats:
     preemptions: int = 0
     recomputed_tokens: int = 0
 
 
 @dataclass
+class GeneralStats:
+    executor: CudaGraphExecutorStats = field(default_factory=CudaGraphExecutorStats)
+    scheduler: SchedulerStats = field(default_factory=SchedulerStats)
+
+
+@dataclass
 class Tracker:
     init: InitStats = field(default_factory=InitStats)
-    run: RunStats = field(default_factory=RunStats)
+    run: GeneralStats = field(default_factory=GeneralStats)

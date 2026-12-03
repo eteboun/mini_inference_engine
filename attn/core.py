@@ -2,12 +2,16 @@ import torch
 from torch.library import triton_op, wrap_triton
 import triton
 
-from transformers.models.qwen2.modeling_qwen2 import Qwen2Attention, apply_rotary_pos_emb
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.models.qwen2.modeling_qwen2 import (
+    Qwen2Attention, apply_rotary_pos_emb, eager_attention_forward
+)
 
 from kernels.decode_attention import (
     decode_gqa_attention_kernel_load, decode_attention_kernel_merge
 )
 from kernels.prefill_attention import mixed_gqa_attention_kernel
+from quant.core import Fp8Linear
 
 
 def decode_gqa_attention(q, k, v, lens, slot_ids, block_table, num_programs, BLOCK_N=64, num_warps=4,
@@ -136,36 +140,129 @@ def gqa_mixed_attention_op(
                                block_table=block_table, kv_lens=kv_lens,
                                slot_ids=slot_ids, wrap=wrap_triton)
 
-class TritonQwen2Attention(torch.nn.Module):
-    def __init__(self, original_attn):
-        super().__init__()
+def merge_projections(projs: list[torch.nn.Linear]) -> torch.nn.Linear:
+    weight = torch.cat([p.weight for p in projs]).detach()
+    bias = torch.cat([p.bias for p in projs]).detach()
 
-        assert original_attn.sliding_window is None, "sliding window desteklenmiyor"
-        self.original = original_attn
-        self.layer_idx = original_attn.layer_idx
-        self.num_heads = original_attn.config.num_attention_heads
-        self.head_dim = original_attn.head_dim
-        assert original_attn.scaling == self.head_dim ** -0.5
+    merged = torch.nn.Linear(
+        weight.shape[1], weight.shape[0], dtype=weight.dtype, device=weight.device
+    )
+    merged.weight = torch.nn.Parameter(weight, requires_grad=False)
+    merged.bias = torch.nn.Parameter(bias, requires_grad=False)
+    return merged
 
-        projs = [original_attn.q_proj, original_attn.k_proj, original_attn.v_proj]
-        assert all(p.bias is not None for p in projs)
-        self.qkv_sizes = [p.out_features for p in projs]
-        with torch.no_grad():
-            self.register_buffer(
-                "qkv_weight", torch.cat([p.weight for p in projs]), persistent=False
-            )
-            self.register_buffer(
-                "qkv_bias", torch.cat([p.bias for p in projs]), persistent=False
-            )
-        self.fuse_qkv = True
+
+def project_qkv(attention, hidden_states):
+    if hasattr(attention, "qkv"):
+        return attention.qkv(hidden_states).split(attention.qkv_sizes, dim=-1)
+    if isinstance(attention.q_proj, Fp8Linear):
+        x_fp8, scale = attention.q_proj.quantize_input(hidden_states)
+        return (
+            attention.q_proj.forward_quantized(x_fp8, scale),
+            attention.k_proj.forward_quantized(x_fp8, scale),
+            attention.v_proj.forward_quantized(x_fp8, scale),
+        )
+    return (
+        attention.q_proj(hidden_states),
+        attention.k_proj(hidden_states),
+        attention.v_proj(hidden_states),
+    )
+
+
+def replace_attention(module):
+    for name, child in module.named_children():
+        if type(child) in (Qwen2Attention, _Qwen2Attention):
+            setattr(module, name, TritonQwen2Attention(child))
+        else:
+            replace_attention(child)
+
+
+def wrap_qwen2_attention(module, *, merge_qkv: bool = False) -> None:
+    for name, child in module.named_children():
+        if type(child) is Qwen2Attention:
+            setattr(module, name, _Qwen2Attention(child, merge_qkv=merge_qkv))
+        else:
+            wrap_qwen2_attention(child, merge_qkv=merge_qkv)
+
+
+def use_triton_attention(model):
+    if not getattr(model, "_uses_triton_attention", False):
+        replace_attention(model)
+        model._uses_triton_attention = True
+
+
+class _Qwen2Attention(Qwen2Attention):
+
+    def __init__(self, original: Qwen2Attention, *, merge_qkv: bool = False) -> None:
+        with torch.device("meta"):
+            super().__init__(original.config, original.layer_idx)
+        self.eval()
+
+        if hasattr(original, "qkv"):
+            self.qkv = original.qkv
+            self.qkv_sizes = original.qkv_sizes
+        elif merge_qkv:
+            projs = [original.q_proj, original.k_proj, original.v_proj]
+            assert all(p.bias is not None for p in projs)
+            self.qkv = merge_projections(projs)
+            self.qkv_sizes = [p.out_features for p in projs]
+        else:
+            self.q_proj = original.q_proj
+            self.k_proj = original.k_proj
+            self.v_proj = original.v_proj
+        self.o_proj = original.o_proj
+        if hasattr(self, "qkv"):
+            del self.q_proj, self.k_proj, self.v_proj
+
+    def forward(self, hidden_states, position_embeddings, attention_mask,
+                past_key_values=None, **kwargs):
+        input_shape = hidden_states.shape[:-1]
+        hidden_shape = (*input_shape, -1, self.head_dim)
+
+        q, k, v = project_qkv(self, hidden_states)
+        query_states = q.view(hidden_shape).transpose(1, 2)
+        key_states = k.view(hidden_shape).transpose(1, 2)
+        value_states = v.view(hidden_shape).transpose(1, 2)
+
+        cos, sin = position_embeddings
+        query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
+
+        if past_key_values is not None:
+            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+
+        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attention_forward
+        )
+
+        attn_output, attn_weights = attention_interface(
+            self,
+            query_states,
+            key_states,
+            value_states,
+            attention_mask,
+            dropout=0.0 if not self.training else self.attention_dropout,
+            scaling=self.scaling,
+            sliding_window=self.sliding_window,
+            **kwargs,
+        )
+
+        attn_output = attn_output.reshape(*input_shape, -1).contiguous()
+        attn_output = self.o_proj(attn_output)
+        return attn_output, attn_weights
+
+
+class TritonQwen2Attention(_Qwen2Attention):
+
+    def __init__(self, original: Qwen2Attention) -> None:
+        super().__init__(original, merge_qkv=True)
+        assert self.sliding_window is None, "sliding window desteklenmiyor"
+        assert self.scaling == self.head_dim ** -0.5
+        self.num_heads = self.config.num_attention_heads
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None,
                 past_key_values=None, kv_manager=None, **kwargs):
         if kv_manager is None:
-            return self.original(
-                hidden_states, position_embeddings, attention_mask,
-                past_key_values=past_key_values, **kwargs
-            )
+            raise ValueError("Triton attention requires a kv_manager.")
 
         metadata = kwargs.get("metadata")
         if metadata is None:
@@ -173,17 +270,9 @@ class TritonQwen2Attention(torch.nn.Module):
                 "'metadata' is required with custom kv_manager."
             )
 
-        # hidden_states: (1, totalT, hidden_size)
-
-        attn = self.original
         total_T = hidden_states.shape[1]
         hidden_shape = (1, total_T, -1, self.head_dim)
-        if self.fuse_qkv:
-            q, k, v = torch.nn.functional.linear(
-                hidden_states, self.qkv_weight, self.qkv_bias
-            ).split(self.qkv_sizes, dim=-1)
-        else:
-            q, k, v = attn.q_proj(hidden_states), attn.k_proj(hidden_states), attn.v_proj(hidden_states)
+        q, k, v = project_qkv(self, hidden_states)
 
         # (1, total_T, H, D)
         query_states = q.view(hidden_shape)
@@ -205,15 +294,6 @@ class TritonQwen2Attention(torch.nn.Module):
                 value_states
             )
 
-            o = gqa_decode_attention_op(
-                query_states,
-                kv_manager.keys[self.layer_idx],
-                kv_manager.values[self.layer_idx],
-                kv_manager.lens[metadata.slot_ids] + 1,
-                slot_ids=metadata.slot_ids,
-                block_table=kv_manager.block_table
-            )
-
         else:
             kv_manager.mixed_update(
                 self.layer_idx,
@@ -223,28 +303,26 @@ class TritonQwen2Attention(torch.nn.Module):
                 value_states
             )
 
-            o = gqa_mixed_attention_op(
+        o = self.paged_attention(query_states, kv_manager, metadata)
+        attn_output = self.o_proj(o.reshape(1, total_T, self.num_heads * self.head_dim))
+        return attn_output, None
+
+    def paged_attention(self, query_states, kv_manager, metadata):
+        if metadata.full_decode:
+            return gqa_decode_attention_op(
                 query_states,
                 kv_manager.keys[self.layer_idx],
                 kv_manager.values[self.layer_idx],
-                kv_lens=kv_manager.lens[metadata.slot_ids],
-                max_seqlen=metadata.max_seqlen, cu_seqlens=metadata.cu_seqlens,
-                slot_ids=metadata.slot_ids, block_table=kv_manager.block_table
+                kv_manager.lens[metadata.slot_ids] + 1,
+                slot_ids=metadata.slot_ids,
+                block_table=kv_manager.block_table
             )
 
-        attn_output = attn.o_proj(o.reshape(1, total_T, self.num_heads * self.head_dim))
-        return attn_output, None
-
-
-def replace_attention(module):
-    for name, child in module.named_children():
-        if isinstance(child, Qwen2Attention):
-            setattr(module, name, TritonQwen2Attention(child))
-        elif not isinstance(child, TritonQwen2Attention):
-            replace_attention(child)
-
-
-def use_triton_attention(model):
-    if not getattr(model, "_uses_triton_attention", False):
-        replace_attention(model)
-        model._uses_triton_attention = True
+        return gqa_mixed_attention_op(
+            query_states,
+            kv_manager.keys[self.layer_idx],
+            kv_manager.values[self.layer_idx],
+            kv_lens=kv_manager.lens[metadata.slot_ids],
+            max_seqlen=metadata.max_seqlen, cu_seqlens=metadata.cu_seqlens,
+            slot_ids=metadata.slot_ids, block_table=kv_manager.block_table
+        )
