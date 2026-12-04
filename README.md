@@ -30,7 +30,7 @@ model, and a serving benchmark with Poisson arrivals compares the two.
 | `benchmark/` | Serving benchmark against vLLM (`python -m benchmark`): workloads, clients, metrics, HF greedy reference, reports |
 | `feature_bench/` | Benchmarks of individual features, separate from the vLLM comparison. One folder per feature (`token_threshold/`, `piecewise/`, `fp8/`), each with its scripts and a `results/` folder of JSON and HTML reports. `datasets/gsm8k/` holds the GSM8K test set (MIT) |
 | `vllm_baseline/` | vLLM engine for the same model and benchmark |
-| `results/` | One timestamped folder per benchmark run; `results/reference/<model>/` caches HF outputs per model. The loose JSON files and `results/obsolete/` come from the previous benchmark |
+| `results/` | Timestamped benchmark experiments and historical results |
 | `main.py`, `common.py` | Single-prompt measurement helpers (currently only run vLLM) |
 
 ## Architecture
@@ -202,7 +202,8 @@ so at most 32 requests run at once. `token_budget` must be above 128 and a multi
   The vLLM adapter submits requests through `AsyncLLM` and reads streamed token outputs.
 
 **Accuracy**: before serving, each prompt is generated once with HF (batch 1, greedy,
-`repetition_penalty=1.0`) and cached in `results/reference/<model>/`. Reports give the number of
+`repetition_penalty=1.0`) and cached in `${XDG_CACHE_HOME:-$HOME/.cache}/inference/references/`.
+Reports give the number of
 requests identical to the reference (`exact`) and the mean share of tokens matching up to the
 first difference (`match ratio`), using every request; trailing EOS tokens are ignored. The
 reference also runs in fp16.
@@ -299,69 +300,7 @@ the mean of 3 repeats; times are in ms. Full results for every configuration are
 These numbers come from one laptop GPU under WSL, with ours always running first, and from
 synthetic workloads on a small model. They compare the two engines under these conditions only.
 
-### Earlier measurements (previous benchmark)
-
-These come from the previous benchmark code, which is no longer in the repository; its result
-files are in `results/` and `results/obsolete/`.
-
-> These are not strict or carefully designed benchmarks. They are temporary measurements
-> taken while developing individual features, to check that a change works and roughly how
-> it affects performance. Each configuration is a single run on a laptop GPU under WSL, with
-> no repeated runs, no confidence intervals and no control over background load, and the
-> workloads are small and synthetic. Treat the numbers as rough indications, not as a
-> performance claim.
-
-64 requests, `max_new_tokens=128`, prompts of 30–50 tokens. Times are in ms; the `inf` row
-is all requests arriving at once.
-
-**Against vLLM at the same concurrency (16 requests)**: ours with `n_slots=17` and
-`token_budget=256` (measured before the shared memory pool, not re-run with the current code),
-vLLM with `max_num_seqs=16`:
-
-| rate | tok/s (ours / vLLM) | ttft_mean | tpot_mean | e2e_mean |
-|---|---|---|---|---|
-| 2 | 146.6 / 145.5 | 9.7 / 38.4 | 5.85 / 7.19 | 497 / 643 |
-| 4 | 288.2 / 284.9 | 9.8 / 39.7 | 5.75 / 7.55 | 489 / 670 |
-| 8 | 554.8 / 540.6 | 11.0 / 42.0 | 5.97 / 8.00 | 509 / 715 |
-| inf | 2037.1 / 1474.8 | 758 / 1113 | 6.50 / 8.67 | 1295 / 1854 |
-
-**Across versions, at `inf` rate:**
-
-| version | n_slots | tok/s | ttft_mean | tpot_mean |
-|---|---|---|---|---|
-| fixed per-slot KV | 5 | 644 | – | ~5.8 |
-| paged KV | 5 | 586.0 | 4064 | 6.50 |
-| paged KV | 17 | 1885.8 | 830 | 7.12 |
-| paged KV + chunked prefill (`token_budget=256`) | 17 | 1833.4 | 863 | 7.48 |
-| + incrementally updated page/slot sets | 17 | 1968.6 | 809 | 6.98 |
-| + mixed forward as CUDA graphs (batch x token grid) | 17 | 2101.6 | 731 | 6.34 |
-| + piecewise CUDA graphs above 128 tokens | 17 | 2037.1 | 758 | 6.50 |
-| vLLM default (no `max_num_seqs` limit) | – | 4763 | – | – |
-
-Notes:
-
-- With these short prompts a step rarely exceeds 128 tokens: at `inf` rate the piecewise
-  backend ran 5 of 404 steps (1 of 1500 at rate 8). The difference between the last two rows
-  is within run-to-run variation, so this benchmark does not measure the piecewise path.
-
-**Long prompts, higher concurrency**: 128 requests, prompts of 100-1045 tokens
-(`--prompt-tokens 50 1000`), `token_budget=1024`, 32 concurrent requests: ours with
-`n_slots=33`, vLLM with `max_num_seqs=32` and `max_num_batched_tokens=1024`:
-
-| rate | tok/s (ours / vLLM) | ttft_mean | tpot_mean | e2e_mean | exact% | prefix% |
-|---|---|---|---|---|---|---|
-| 2 | 151.7 / 152.8 | 24.4 / 42.9 | 6.26 / 7.38 | 560 / 682 | 86.7 / 87.5 | 92.9 / 93.5 |
-| 4 | 301.8 / 300.8 | 29.3 / 43.7 | 6.79 / 7.52 | 620 / 697 | 88.3 / 88.3 | 93.8 / 93.7 |
-| 8 | 590.3 / 584.2 | 26.1 / 48.6 | 6.96 / 8.44 | 629 / 783 | 88.3 / 84.4 | 93.5 / 92.1 |
-| inf | 2117.0 / 1832.5 | 2069 / 2427 | 13.20 / 15.12 | 3154 / 3674 | 88.3 / 86.7 | 92.9 / 92.1 |
-
-Notes:
-
-- The whole run of ours (init, warmup and the four rates) took 724 s.
-- Both engines match the HF greedy reference exactly in 84-88% of the requests.
-- The vLLM numbers come from a run a few hours earlier with the same settings.
-- Before the shared memory pool, ours ran out of GPU memory during init with this
-  configuration: 10.4 GiB of the 12.9 GiB allocated were in per-graph private pools.
+### CUDA graph token threshold
 
 **Full graph vs piecewise step time** (for the token threshold): for each batch bucket
 (1-32) and token count (16-512, `T >= B`), `FullMixedModule` and `PiecewiseMixedModule`
@@ -532,8 +471,7 @@ all questions arriving at once. `vllm-fp8` is vLLM with `quantization="fp8_per_t
 
 ## Known gaps
 
-- The serving benchmark has been run with fp8 only as a smoke test (`results/20261106-141214`,
-  32 requests).
+- FP8 serving performance has only been checked in short smoke tests.
 - fp8 answer quality is measured only on GSM8K, with one model.
 
 - The token threshold was measured with a fixed KV context of 256 tokens and timing only

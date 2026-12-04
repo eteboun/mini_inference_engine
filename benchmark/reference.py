@@ -1,13 +1,15 @@
 import gc
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import torch
 from transformers import AutoModelForCausalLM
 
 
-REFERENCE_DIR = Path(__file__).resolve().parent.parent / "results" / "reference"
+CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+REFERENCE_DIR = CACHE_HOME / "inference" / "references"
 
 
 def generate_references(
