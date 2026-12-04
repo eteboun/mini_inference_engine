@@ -8,7 +8,7 @@ import torch
 from transformers import GenerationConfig
 
 from benchmark.client import benchmark
-from benchmark.report import ServeResult
+from benchmark.reporting import ServeResult
 from scheduler.models import InitStats, GeneralStats
 from scheduler.scheduler import Scheduler
 

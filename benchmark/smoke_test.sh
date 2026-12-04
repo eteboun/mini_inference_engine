@@ -7,7 +7,7 @@ PYTHON="${PYTHON:-$HOME/vllm-venv/bin/python}"
 export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$HOME/.cache/torchinductor}"
 
 "$PYTHON" -u -m benchmark \
-    --title "smoke test" \
+    --short-title smoke-test \
     --engines ours ours-fp8 vllm vllm-fp8 \
     --kinds mixed short \
     --rates 8 inf \

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import torch
 
-from benchmark.report import environment, git_state
+from benchmark.reporting import environment, git_state
 from feature_bench.html_report import render_report
 from kv_cache.storage import KVStorage
 
