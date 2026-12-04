@@ -139,27 +139,46 @@ the Futures of all running, queued and preempted requests are failed with it.
 GPU runs are done under WSL. One command runs both engines, each in its own process:
 
 ```bash
-python -m benchmark --title "<architecture of this run>"
+python -m benchmark --short-title serving-comparison --note "Compare both engines on the same workload."
 bash benchmark/smoke_test.sh    # short check of the whole path
 ```
 
-Each run creates a folder:
+The serving benchmark uses the separately installed `benchmark-framework` package for reports.
+Install the tested framework revision into the benchmark environment:
 
-```text
-results/<timestamp>/
-  report.html        # settings, init, results of both engines side by side, per-run details
-  gpu.csv            # nvidia-smi samples every 5 s: temperature, power, clocks, memory
-  results_ours/      # one JSON per configuration, with per-request records
-  results_vllm/
+```bash
+uv pip install --python ~/vllm-venv/bin/python "git+https://github.com/eteboun/benchmark-framework.git@f03b91a2d496edd61f13fa270079483c3bc5c406"
 ```
 
-Main arguments: `--title` (required), `--model` (`Qwen/Qwen2.5-0.5B-Instruct`), `--engines` (`ours vllm`), `--kinds` (`short long mixed`),
+Each command creates an experiment by default. Use `--experiment-dir` to add measurements to an
+existing experiment or create one at a specific path.
+
+```text
+results/<short-title>-<timestamp>/
+  config.json        # experiment metadata
+  contracts/         # configuration and result schemas
+  benchmarks/
+    <engine-workload-rate-run>/
+      config.json    # settings, note, Git revision, and environment
+      result.json    # metrics and per-request records for every completed repeat
+      report.html    # tables by repeat, generated when the run finishes
+  report.html        # comparison of completed runs
+  artifacts/
+    gpu-<timestamp>.csv  # GPU telemetry for this invocation
+```
+
+Main arguments: `--short-title` (required), `--model` (`Qwen/Qwen2.5-0.5B-Instruct`), `--engines` (`ours vllm`), `--kinds` (`short long mixed`),
 `--rates` (`4 8 inf` requests/s), `--repeats` (3), `--n-requests` (500), `--trim` (0.05),
 `--warmup-requests` (16), `--max-new-tokens` (128), `--n-slots` (33), `--page-size` (16),
 `--token-budget` (1024). vLLM gets `max_num_seqs = n_slots - 1` and
 `max_num_batched_tokens = token_budget`. `--engines` also accepts `ours-fp8` (fp8 projections with
 calibrated input scales, see fp8 projections below) and `vllm-fp8` (vLLM with
 `quantization="fp8_per_tensor"`).
+
+Use a lowercase slug such as `serving-comparison` for `--short-title` and the optional
+`--note` to describe the comparison. Each engine, workload, and arrival rate combination
+gets one run with multiple repeats. To compare a different token budget or slot count,
+rerun the command with the same `--experiment-dir` and the new settings.
 
 Use `--vllm-gpu-memory-utilization` and `--vllm-max-model-len` to override the vLLM memory
 budget and sequence length limit. For example, the Qwen2.5-1.5B-Instruct check on an 8 GiB GPU

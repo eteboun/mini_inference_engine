@@ -2,15 +2,25 @@ import argparse
 import itertools
 import math
 import random
+import re
 import subprocess
 import sys
+from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from transformers import AutoTokenizer
 
-from benchmark.metrics import summarize
+from benchmark_framework.benchmark import BenchmarkResult
+
+from benchmark.experiment import (
+    ServingConfig, ServingMeasurement, ServingSettings, open_serving_experiment,
+    serving_run_stats, serving_tables, write_experiment_report,
+)
+from benchmark.metrics import OverallMetrics, summarize
 from benchmark.reference import load_references
-from benchmark.report import create_run_dir, save_report, write_run_html
+from benchmark.reporting import RESULTS_DIR, ServeResult, environment, git_state
 from benchmark.serve import ENGINES, QUANTIZATION, build_server, load_eos_token_ids
 from benchmark.workload import WorkloadInfo, build_workload, poisson_arrivals
 from common import MODEL_ID
@@ -18,7 +28,8 @@ from common import MODEL_ID
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--title", required=True)
+    parser.add_argument("--short-title", required=True, help="Lowercase slug used as the report heading and folder prefix.")
+    parser.add_argument("--note", default="", help="Describe what the run measures or compares.")
     parser.add_argument("--model", default=MODEL_ID)
     parser.add_argument("--engines", nargs="+", choices=ENGINES, default=["ours", "vllm"])
     parser.add_argument("--kinds", nargs="+", choices=["short", "long", "mixed"], default=["short", "long", "mixed"])
@@ -35,18 +46,44 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--vllm-gpu-memory-utilization", type=float)
     parser.add_argument("--vllm-max-model-len", type=int)
     parser.add_argument("--worker-engine", choices=ENGINES, default=None)
-    parser.add_argument("--run-dir", type=Path, default=None)
-    return parser.parse_args()
+    parser.add_argument("--experiment-dir", type=Path, help="Create or add runs to this serving experiment.")
+    args = parser.parse_args()
+
+    if not re.fullmatch(
+        r"[a-z0-9]+(?:-[a-z0-9]+)*",
+        args.short_title
+    ):
+        parser.error("--short-title must be a lowercase slug")
+
+    if args.repeats < 1:
+        parser.error("--repeats must be positive")
+
+    if any(
+        math.isnan(rate) or
+        rate <= 0
+        for rate in args.rates
+    ):
+        parser.error("--rates must be positive or inf")
+
+    for name in ("engines", "kinds", "rates"):
+        values = getattr(args, name)
+        if len(set(values)) != len(values):
+            parser.error(f"--{name} must not contain duplicate values")
+
+    if args.worker_engine and args.experiment_dir is None:
+        parser.error("--worker-engine requires --experiment-dir")
+
+    return args
 
 
 def run_engine(args: argparse.Namespace) -> None:
     engine: str = args.worker_engine
-    run_dir: Path = args.run_dir
+    experiment = open_serving_experiment(args.experiment_dir)
 
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     eos_token_ids = load_eos_token_ids(args.model, tokenizer)
 
-    workloads: dict[str, tuple[list[list[int]], WorkloadInfo, list[list[int]]]] = {}
+    workloads = {}
     for kind in args.kinds:
         requests, info = build_workload(
             tokenizer=tokenizer,
@@ -54,103 +91,137 @@ def run_engine(args: argparse.Namespace) -> None:
             n=args.n_requests,
             seed=args.seed
         )
+
         references = load_references(
             model_id=args.model,
             requests=requests,
             eos_token_ids=eos_token_ids,
             max_new_tokens=args.max_new_tokens
         )
+
         workloads[kind] = requests, info, references
 
     server = build_server(engine, args, eos_token_ids)
 
-    warmup_requests, _ = build_workload(
-        tokenizer=tokenizer,
-        kind="mixed",
-        n=args.warmup_requests,
-        seed=args.seed
-    )
-    server.serve(
-        requests=warmup_requests,
-        arrivals=[0.0] * args.warmup_requests
-    )
+    try:
+        warmup_requests, _ = build_workload(
+            tokenizer=tokenizer,
+            kind="mixed",
+            n=args.warmup_requests,
+            seed=args.seed
+        )
 
-    settings = {
-        "model": args.model,
-        "n_requests": args.n_requests,
-        "max_new_tokens": args.max_new_tokens,
-        "n_slots": args.n_slots,
-        "page_size": args.page_size,
-        "token_budget": args.token_budget,
-        "prompt_seed": args.seed,
-        "quantization": QUANTIZATION.get(engine),
-    }
+        server.serve(
+            requests=warmup_requests,
+            arrivals=[0.0] * args.warmup_requests
+        )
 
-    if engine.startswith("vllm"):
-        settings["vllm_gpu_memory_utilization"] = args.vllm_gpu_memory_utilization
-        settings["vllm_max_model_len"] = args.vllm_max_model_len
+        provenance = git_state()
+        run_environment = environment(engine)
+        runs = {}
+        measurements = {}
 
-    configs = list(itertools.product(range(args.repeats), args.kinds, args.rates))
-    random.Random(args.seed).shuffle(configs)
-
-    for index, (repeat, kind, rate) in enumerate(configs):
-        requests, info, references = workloads[kind]
-
-        arrival_seed = args.seed + repeat
-        trim = 0.0 if math.isinf(rate) else args.trim
-
-        serve_result = server.serve(
-            requests=requests,
-            arrivals=poisson_arrivals(
-                n=args.n_requests,
-                seed=arrival_seed,
-                rate=rate
+        configs = list(
+            itertools.product(
+                range(args.repeats), args.kinds, args.rates
             )
         )
+        random.Random(args.seed).shuffle(configs)
 
-        summary = summarize(
-            output=serve_result.output,
-            references=references,
-            eos_token_ids=eos_token_ids,
-            trim=trim
-        )
+        for repeat, kind, rate in configs:
+            requests, info, references = workloads[kind]
 
-        save_report(
-            run_dir=run_dir,
-            index=index,
-            title=args.title,
-            engine=engine,
-            settings={
-                **settings,
-                "rate": rate,
-                "repeat": repeat,
-                "arrival_seed": arrival_seed,
-                "trim": trim,
-            },
-            info=info,
-            summary=summary,
-            serve_result=serve_result
-        )
-        write_run_html(run_dir)
+            arrival_seed = args.seed + repeat
+            trim = 0.0 if math.isinf(rate) else args.trim
 
-        print(
-            f"{engine} {kind} rate={rate:g} repeat={repeat} "
-            f"tok/s={summary.tok_per_s:.1f} "
-            f"exact={summary.reference_match.n_exact}/{args.n_requests}",
-            flush=True
-        )
+            serve_result = server.serve(
+                requests=requests,
+                arrivals=poisson_arrivals(
+                    n=args.n_requests,
+                    seed=arrival_seed,
+                    rate=rate
+                )
+            )
 
-    server.close()
+            summary = summarize(
+                output=serve_result.output,
+                references=references,
+                eos_token_ids=eos_token_ids,
+                trim=trim
+            )
+
+            key = (kind, rate)
+            if key not in runs:
+                rate_label = f"{rate:g}".replace(".", "p").replace("+", "").replace("-", "m")
+                config = ServingConfig(
+                    benchmark="serving",
+                    short_title=f"{args.short_title}-{engine}-{kind}-rate-{rate_label}",
+                    note=args.note,
+                    settings=ServingSettings(
+                        engine=engine,
+                        kind=kind,
+                        rate="inf" if math.isinf(rate) else rate,
+                        model=args.model,
+                        n_requests=args.n_requests,
+                        repeats=args.repeats,
+                        warmup_requests=args.warmup_requests,
+                        max_new_tokens=args.max_new_tokens,
+                        n_slots=args.n_slots,
+                        page_size=args.page_size,
+                        token_budget=args.token_budget,
+                        seed=args.seed,
+                        trim=trim,
+                        quantization=QUANTIZATION.get(engine),
+                        vllm_gpu_memory_utilization=args.vllm_gpu_memory_utilization if engine.startswith("vllm") else None,
+                        vllm_max_model_len=args.vllm_max_model_len if engine.startswith("vllm") else None,
+                    ),
+                    git=provenance,
+                    environment=run_environment,
+                )
+                runs[key] = experiment.start_benchmark(config, BenchmarkResult())
+                measurements[key] = {}
+
+            metrics = asdict(summary)
+            metrics["reference_match"]["first_diff_histogram"] = {
+                str(start): count for start, count in summary.reference_match.first_diff_histogram.items()
+            }
+            measurement = ServingMeasurement(
+                repeat=repeat,
+                arrival_seed=arrival_seed,
+                n_short=info.n_short,
+                n_long=info.n_long,
+                mean_prompt_tokens=info.mean_tokens,
+                metrics=metrics,
+                init=serve_result.init,
+                run_stats=serving_run_stats(serve_result.run),
+                requests=serve_result.output,
+            )
+            experiment.update_benchmark(runs[key], BenchmarkResult(records=[asdict(measurement)]))
+            group = measurements[key]
+            group[repeat] = (summary, serve_result)
+            if len(group) == args.repeats:
+                experiment.finish_benchmark(runs[key], tables=serving_tables(group))
+                del measurements[key]
+
+            print(
+                f"{engine} {kind} rate={rate:g} repeat={repeat} "
+                f"tok/s={summary.tok_per_s:.1f} "
+                f"exact={summary.reference_match.n_exact}/{args.n_requests}",
+                flush=True
+            )
+
+    finally:
+        server.close()
 
 
-def start_gpu_log(run_dir: Path) -> subprocess.Popen:
+def start_gpu_log(output_path: Path) -> subprocess.Popen:
     return subprocess.Popen([
         "nvidia-smi",
         "--query-gpu=timestamp,temperature.gpu,power.draw,power.limit,clocks.sm,"
         "clocks_throttle_reasons.active,memory.used",
         "--format=csv",
         "-l", "5",
-        "-f", str(run_dir / "gpu.csv"),
+        "-f", str(output_path),
     ])
 
 
@@ -161,24 +232,31 @@ def main() -> None:
         run_engine(args)
         return
 
-    run_dir = create_run_dir(args.engines)
-    gpu_log = start_gpu_log(run_dir)
+    timestamp = datetime.now(timezone.utc)
+    experiment_dir = args.experiment_dir or RESULTS_DIR / f"{args.short_title}-{timestamp:%Y%m%d-%H%M%S-%f}Z"
+    experiment = open_serving_experiment(experiment_dir, title=args.short_title)
+    with TemporaryDirectory() as temp_dir:
+        gpu_path = Path(temp_dir) / f"gpu-{timestamp:%Y%m%d-%H%M%S-%f}Z.csv"
+        gpu_log = start_gpu_log(gpu_path)
 
-    try:
-        for engine in args.engines:
-            subprocess.run(
-                [
-                    sys.executable, "-m", "benchmark", *sys.argv[1:],
-                    "--worker-engine", engine,
-                    "--run-dir", str(run_dir),
-                ],
-                check=True,
-            )
-    finally:
-        gpu_log.terminate()
-        gpu_log.wait()
+        try:
+            for engine in args.engines:
+                subprocess.run(
+                    [
+                        sys.executable, "-m", "benchmark", *sys.argv[1:],
+                        "--worker-engine", engine,
+                        "--experiment-dir", str(experiment_dir),
+                    ],
+                    check=True,
+                )
 
-    print(f"report: {run_dir / 'report.html'}")
+        finally:
+            gpu_log.terminate()
+            gpu_log.wait()
+            if gpu_path.is_file():
+                experiment.add_artifact_file(gpu_path)
+
+    print(f"report: {write_experiment_report(experiment)}")
 
 
 if __name__ == "__main__":
