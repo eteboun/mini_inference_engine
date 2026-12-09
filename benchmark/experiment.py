@@ -9,7 +9,7 @@ from benchmark_framework.experiment import Experiment
 
 from benchmark.metrics import OverallMetrics, TimedResult
 from benchmark.reporting import ServeResult, build_tables
-from feature_bench.html_report import render_report
+from benchmark.html_report import render_benchmark_report
 from scheduler.models import GeneralStats, InitStats
 
 
@@ -57,23 +57,11 @@ class ServingResult:
     records: list[ServingMeasurement] = field(default_factory=list)
 
 
-def render_serving_report(config: dict, result: dict) -> str:
-    return render_report({
-        "title": config["short_title"],
-        "benchmark": config["benchmark"],
-        "timestamp": config["timestamp"],
-        "git": config["git"],
-        "env": config["environment"],
-        "settings": {"note": config["note"], **config["settings"]},
-        "tables": result["tables"],
-    })
-
-
 def open_serving_experiment(path: Path, *, title: str | None = None) -> Experiment:
     contracts = dict(
         config_contract=ServingConfig,
         result_contract=ServingResult,
-        report_renderer=render_serving_report,
+        report_renderer=render_benchmark_report,
     )
     if title is not None and not path.exists():
         return Experiment.create(

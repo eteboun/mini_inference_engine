@@ -1,16 +1,25 @@
 import argparse
 import json
 import math
+import re
 import statistics
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter
+from typing import TypeVar
 
 import torch
+from benchmark_framework.benchmark import BenchmarkConfig, BenchmarkResult, BenchmarkRun, ResultTable
+from benchmark_framework.experiment import Experiment
 
+from benchmark.html_report import render_benchmark_report
+from benchmark.reporting import environment, git_state
 from common import MODEL_ID
-from feature_bench.common import PAGE_SIZE, assign_pages, build_kv, save_report
+from feature_bench.common import PAGE_SIZE, assign_pages, build_kv
 from model_loader import build_model
 from scheduler.graph_backend import PiecewiseGraphBackend
 from scheduler.mixed_module import FullMixedModule, MixedModule
@@ -18,6 +27,8 @@ from scheduler.mixed_module import FullMixedModule, MixedModule
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 WARMUP_REPLAYS = 5
+MIB = 2 ** 20
+T = TypeVar("T")
 
 
 def timed(
@@ -47,6 +58,32 @@ def timed(
     return statistics.median(samples), statistics.pstdev(samples)
 
 
+def measure_setup_stage(
+        stage: str,
+        setup: Callable[[], T]
+) -> tuple[T, dict[str, str | int | float]]:
+    torch.cuda.synchronize()
+    start_allocated = torch.cuda.memory_allocated()
+    start_reserved = torch.cuda.memory_reserved()
+    torch.cuda.reset_peak_memory_stats()
+
+    start = perf_counter()
+    result = setup()
+    torch.cuda.synchronize()
+    seconds = perf_counter() - start
+
+    return result, {
+        "stage": stage,
+        "seconds": seconds,
+        "start_allocated_bytes": start_allocated,
+        "start_reserved_bytes": start_reserved,
+        "allocated_bytes": torch.cuda.memory_allocated(),
+        "reserved_bytes": torch.cuda.memory_reserved(),
+        "peak_allocated_bytes": torch.cuda.max_memory_allocated(),
+        "peak_reserved_bytes": torch.cuda.max_memory_reserved(),
+    }
+
+
 def run_worker(args: argparse.Namespace) -> None:
     token_count = args.worker
     full_bucket = args.full_bucket or token_count
@@ -59,27 +96,45 @@ def run_worker(args: argparse.Namespace) -> None:
 
     torch._dynamo.config.recompile_limit = 256
 
-    model = build_model(args.model, torch.float16)
-    kv = build_kv(model, n_slots=n_slots)
+    model, model_stats = measure_setup_stage("Model load", lambda: build_model(args.model, torch.float16))
+    kv, kv_stats = measure_setup_stage("KV cache", lambda: build_kv(model, n_slots=n_slots))
     pool = torch.cuda.graph_pool_handle()
 
-    piecewise = PiecewiseGraphBackend(model=model, kv_cache=kv, token_counts=[piecewise_bucket], pool=pool)
-    full = {
-        b: FullMixedModule(model=model, kv_cache=kv, batch_size=b, token_count=full_bucket, pool=pool)
-        for b in sorted(batch_sizes, reverse=True)
+    piecewise, piecewise_stats = measure_setup_stage(
+        f"Piecewise bucket {piecewise_bucket}",
+        lambda: PiecewiseGraphBackend(model=model, kv_cache=kv, token_counts=[piecewise_bucket], pool=pool),
+    )
+    graph_stages = [piecewise_stats]
+    full = {}
+    for b in sorted(batch_sizes, reverse=True):
+        full[b], full_stats = measure_setup_stage(
+            f"Full bucket {full_bucket}, batch {b}",
+            lambda: FullMixedModule(model=model, kv_cache=kv, batch_size=b, token_count=full_bucket, pool=pool),
+        )
+        graph_stages.append(full_stats)
+
+    setup_stages = [model_stats, kv_stats, *graph_stages]
+    graph_init_total_s = sum(point["seconds"] for point in graph_stages)
+    setup_peak = {
+        "peak_allocated_bytes": max(point["peak_allocated_bytes"] for point in setup_stages),
+        "peak_reserved_bytes": max(point["peak_reserved_bytes"] for point in setup_stages),
     }
 
     pages_per_slot = math.ceil((args.context + max(args.token_counts)) / PAGE_SIZE)
     assign_pages(kv, slot_ids=list(range(1, n_slots)), pages_per_slot=pages_per_slot, context=args.context)
 
-    with open(args.worker_out, "a") as f:
+    with open(args.worker_out, "w", encoding="utf-8") as f:
         for b in batch_sizes:
             lens = [token_count // b + (1 if i < token_count % b else 0) for i in range(b)]
             prompts = [[1000 + i] * n for i, n in enumerate(lens)]
             slot_ids = list(range(1, b + 1))
 
             full_ms, full_sd = timed(
-                full[b], prompts=prompts, slot_ids=slot_ids, iters=args.iters, repeats=args.repeats
+                full[b],
+                prompts=prompts,
+                slot_ids=slot_ids,
+                iters=args.iters,
+                repeats=args.repeats
             )
             piecewise_ms, piecewise_sd = timed(
                 piecewise.get_mixed_module(piecewise_bucket),
@@ -94,42 +149,83 @@ def run_worker(args: argparse.Namespace) -> None:
                 "full_bucket": full_bucket, "piecewise_bucket": piecewise_bucket,
                 "full_ms": full_ms, "full_sd": full_sd,
                 "piecewise_ms": piecewise_ms, "piecewise_sd": piecewise_sd,
+                "setup_stages": setup_stages,
+                "cuda_setup_peak": setup_peak,
+                "graph_init_total_s": graph_init_total_s,
             }
             f.write(json.dumps(row) + "\n")
             print(row, flush=True)
 
 
-def build_tables(rows: list[dict]) -> list[dict]:
-    overhead = {
-        (r["T"], r["B"]): 100 * (r["piecewise_ms"] / r["full_ms"] - 1)
-        for r in rows
-    }
-    batch_sizes = sorted({r["B"] for r in rows})
-    token_counts = sorted({r["T"] for r in rows})
+def replay_difference(row: dict) -> float:
+    return 100 * (row["piecewise_ms"] / row["full_ms"] - 1)
 
-    return [
-        {
-            "title": "Piecewise time relative to full graph (%)",
-            "columns": ["T \\ B", *batch_sizes],
-            "rows": [
-                [t, *(overhead.get((t, b)) for b in batch_sizes)]
-                for t in token_counts
-            ],
+
+def save_measurement(
+        experiment: Experiment,
+        args: argparse.Namespace,
+        row: dict,
+        git: dict,
+        env: dict
+) -> None:
+    token_count, batch_size = row["T"], row["B"]
+    short_title = (
+        f"step-time-t{token_count}-b{batch_size}"
+        f"-fb{row['full_bucket']}-pb{row['piecewise_bucket']}-ctx{args.context}"
+    )
+    config = BenchmarkConfig(
+        benchmark="step_time",
+        short_title=short_title,
+        note=args.title,
+        settings={
+            "model": args.model,
+            "dtype": "float16",
+            "token_count": token_count,
+            "batch_size": batch_size,
+            "full_bucket": row["full_bucket"],
+            "piecewise_bucket": row["piecewise_bucket"],
+            "context": args.context,
+            "iters": args.iters,
+            "repeats": args.repeats,
+            "warmup_replays": WARMUP_REPLAYS,
         },
-        {
-            "title": "Replay time (ms)",
-            "columns": ["real tokens", "batch", "full bucket", "piecewise bucket",
-                        "full", "full sd", "piecewise", "piecewise sd", "difference %"],
-            "rows": [
-                [
-                    r["T"], r["B"], r["full_bucket"], r["piecewise_bucket"],
-                    r["full_ms"], r["full_sd"],
-                    r["piecewise_ms"], r["piecewise_sd"], overhead[(r["T"], r["B"])],
-                ]
-                for r in sorted(rows, key=lambda r: (r["T"], r["B"]))
+        git=git,
+        environment=env,
+    )
+    table = ResultTable(
+        title="Replay time",
+        columns=["Full (ms)", "Full SD (ms)", "Piecewise (ms)", "Piecewise SD (ms)", "Difference (%)"],
+        rows=[[row["full_ms"], row["full_sd"], row["piecewise_ms"], row["piecewise_sd"], replay_difference(row)]],
+    )
+    setup_table = ResultTable(
+        title="Worker setup duration and CUDA memory",
+        columns=[
+            "Stage", "Duration (s)", "Start allocated (MiB)", "Start reserved (MiB)",
+            "End allocated (MiB)", "End reserved (MiB)", "Peak allocated (MiB)", "Peak reserved (MiB)",
+        ],
+        rows=[
+            [
+                point["stage"], point["seconds"],
+                point["start_allocated_bytes"] / MIB, point["start_reserved_bytes"] / MIB,
+                point["allocated_bytes"] / MIB, point["reserved_bytes"] / MIB,
+                point["peak_allocated_bytes"] / MIB, point["peak_reserved_bytes"] / MIB,
+            ]
+            for point in row["setup_stages"]
+        ] + [
+            ["Graph init total", row["graph_init_total_s"], "", "", "", "", "", ""],
+            [
+                "Entire setup peak", "", "", "", "", "",
+                row["cuda_setup_peak"]["peak_allocated_bytes"] / MIB,
+                row["cuda_setup_peak"]["peak_reserved_bytes"] / MIB,
             ],
-        },
-    ]
+        ],
+    )
+    experiment.add_benchmark(
+        BenchmarkRun(
+            config,
+            BenchmarkResult(tables=[table, setup_table], records=[row])
+        )
+    )
 
 
 def main() -> None:
@@ -144,9 +240,18 @@ def main() -> None:
     parser.add_argument("--iters", type=int, default=50)
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
+    destination = parser.add_mutually_exclusive_group()
+    destination.add_argument(
+        "--experiment-name", help="Prefix for the timestamped experiment folder (default: step-time)."
+    )
+    destination.add_argument("--experiment-dir", type=Path, help="Create or add runs to this step-time experiment.")
     parser.add_argument("--worker", type=int, default=None)
     parser.add_argument("--worker-out", default=None)
     args = parser.parse_args()
+    if min(args.token_counts + args.batch_sizes) <= 0 or min(args.iters, args.repeats) <= 0:
+        parser.error("Token counts, batch sizes, iterations, and repeats must be positive")
+    if min(args.batch_sizes) > max(args.token_counts):
+        parser.error("At least one batch size must fit a token count")
     if args.full_bucket is not None and args.full_bucket < max(args.token_counts):
         parser.error("--full-bucket must cover all real token counts")
     if args.piecewise_bucket_step is not None and args.piecewise_bucket_step <= 0:
@@ -159,6 +264,28 @@ def main() -> None:
     if args.title is None:
         parser.error("--title is required")
 
+    experiment_name = args.experiment_name if args.experiment_name is not None else "step-time"
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", experiment_name) is None:
+        parser.error("--experiment-name must start with a letter or digit and use only letters, digits, '-' or '_'")
+
+    timestamp = datetime.now(timezone.utc)
+    experiment_dir = args.experiment_dir or args.results_dir / f"{experiment_name}-{timestamp:%Y%m%d-%H%M%S-%f}Z"
+    contracts = dict(
+        config_contract=BenchmarkConfig,
+        result_contract=BenchmarkResult,
+        report_renderer=render_benchmark_report,
+    )
+    if experiment_dir.exists():
+        experiment = Experiment.load(experiment_dir, **contracts)
+    else:
+        experiment = Experiment.create(
+            experiment_dir,
+            title=args.title,
+            methodology="Compare full and piecewise CUDA graph replay on the same inputs. Each run is one token count and batch size pair.",
+            **contracts,
+        )
+    git, env = git_state(), environment("ours")
+
     bucket_args = []
     if args.full_bucket is not None:
         bucket_args += ["--full-bucket", str(args.full_bucket)]
@@ -168,6 +295,9 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         worker_out = Path(tmp) / "rows.jsonl"
         for token_count in sorted(args.token_counts, reverse=True):
+            if token_count < min(args.batch_sizes):
+                continue
+
             subprocess.run(
                 [
                     sys.executable, "-m", "feature_bench.token_threshold.step_time",
@@ -184,25 +314,15 @@ def main() -> None:
                 check=True,
             )
 
-        with open(worker_out) as f:
-            rows = [json.loads(line) for line in f]
+            with worker_out.open(encoding="utf-8") as f:
+                for line in f:
+                    save_measurement(experiment, args, json.loads(line), git, env)
 
-    path = save_report(
-        name="step_time",
-        title=args.title,
-        settings={
-            "model": args.model,
-            "batch_sizes": args.batch_sizes,
-            "token_counts": args.token_counts,
-            "full_bucket": args.full_bucket,
-            "piecewise_bucket_step": args.piecewise_bucket_step,
-            "context": args.context,
-            "iters": args.iters,
-            "repeats": args.repeats,
-        },
-        tables=build_tables(rows),
-        results_dir=args.results_dir
-    )
+    path = experiment.write_report(metrics={
+        "Full (ms)": lambda result: result["records"][0]["full_ms"],
+        "Piecewise (ms)": lambda result: result["records"][0]["piecewise_ms"],
+        "Difference (%)": lambda result: replay_difference(result["records"][0]),
+    })
     print(f"saved: {path}")
 
 
