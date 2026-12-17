@@ -29,7 +29,7 @@ from scheduler.scheduler import Scheduler
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--short-title", required=True, help="Lowercase slug used as the report heading and folder prefix.")
+    parser.add_argument("--short-title", required=True, help="Title and default folder prefix for a new experiment.")
     parser.add_argument("--note", default="", help="Describe what the run measures or compares.")
     parser.add_argument("--model", default=MODEL_ID)
     parser.add_argument("--engines", nargs="+", choices=ENGINES, default=["ours", "vllm"])
@@ -170,7 +170,7 @@ def run_engine(args: argparse.Namespace) -> None:
                 rate_label = f"{rate:g}".replace(".", "p").replace("+", "").replace("-", "m")
                 config = ServingConfig(
                     benchmark="serving",
-                    short_title=f"{args.short_title}-{engine}-{kind}-rate-{rate_label}",
+                    short_title=f"{engine}-{kind}-rate-{rate_label}",
                     note=args.note,
                     settings=ServingSettings(
                         engine=engine,
