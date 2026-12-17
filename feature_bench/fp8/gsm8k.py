@@ -197,13 +197,14 @@ def build_tables(runs: dict[str, dict]) -> list[dict]:
         {
             "title": "Init components",
             "columns": [
-                "engine", "component", "seconds", "memory MiB",
-                "allocated after MiB", "reserved after MiB",
+                "engine", "component", "seconds", "allocated after MiB", "reserved after MiB",
+                "peak allocated MiB", "peak reserved MiB",
             ],
             "rows": [
                 [
-                    engine, name, stats["seconds"], stats["memory"] / 2 ** 20,
+                    engine, name, stats["seconds"],
                     stats["memory_allocated"] / 2 ** 20, stats["memory_reserved"] / 2 ** 20,
+                    stats["peak_memory_allocated"] / 2 ** 20, stats["peak_memory_reserved"] / 2 ** 20,
                 ]
                 for engine, run in runs.items()
                 for name, stats in run["init_components"].items()

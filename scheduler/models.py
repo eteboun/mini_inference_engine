@@ -32,9 +32,12 @@ class RequestResult:
 @dataclass
 class ComponentInitStats:
     seconds: float
-    memory: int
     memory_allocated: int
     memory_reserved: int
+    peak_memory_allocated: int
+    peak_memory_reserved: int
+    start_memory_allocated: int
+    start_memory_reserved: int
 
 
 @dataclass
@@ -43,8 +46,9 @@ class InitStats:
     calibration_seconds: float | None = None
     model: ComponentInitStats | None = None
     kv_cache: ComponentInitStats | None = None
-    piecewise: ComponentInitStats | None = None
-    full: ComponentInitStats | None = None
+    piecewise_mixed: ComponentInitStats | None = None
+    full_mixed: ComponentInitStats | None = None
+    decode: ComponentInitStats | None = None
 
 
 @dataclass

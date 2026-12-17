@@ -1,12 +1,12 @@
 from collections import Counter
-import time
 
 import torch
 
 from kv_cache.storage import KVStorage
 from model_loader import build_model
 from scheduler.graph_backend import FullGraphBackend, PiecewiseGraphBackend
-from scheduler.models import ComponentInitStats, CudaGraphExecutorStats, InitStats
+from scheduler.models import CudaGraphExecutorStats, InitStats
+from scheduler.setup_measurement import measure_setup_stage
 
 
 class CudaGraphExecutor:
@@ -24,40 +24,35 @@ class CudaGraphExecutor:
     ) -> None:
         self.full_token_threshold = max(full_token_counts, default=0)
         self.init_stats = InitStats()
-        start = time.perf_counter()
-        allocated_before = torch.cuda.memory_allocated()
-        self.model = build_model(model_id, dtype, quantization)
-        self.init_stats.model = self._measure_init(start, allocated_before)
+        self.model, self.init_stats.model = measure_setup_stage(
+            lambda: build_model(model_id, dtype, quantization)
+        )
         self.init_stats.calibration_seconds = self.model.calibration_seconds
 
-        start = time.perf_counter()
-        allocated_before = torch.cuda.memory_allocated()
-        self.kv_cache = KVStorage(
-            config=self.model.config,
-            max_cache_len=kv_cache_capacity,
-            n_slots=n_slots,
-            page_size=page_size,
-            device=self.model.device,
-            dtype=dtype,
+        self.kv_cache, self.init_stats.kv_cache = measure_setup_stage(
+            lambda: KVStorage(
+                config=self.model.config,
+                max_cache_len=kv_cache_capacity,
+                n_slots=n_slots,
+                page_size=page_size,
+                device=self.model.device,
+                dtype=dtype,
+            )
         )
-        self.init_stats.kv_cache = self._measure_init(start, allocated_before)
         torch._dynamo.config.recompile_limit = max(
             torch._dynamo.config.recompile_limit,
             len(batch_sizes) * len(full_token_counts) + 2 * len(piecewise_token_counts),
         )
         self.graph_pool = torch.cuda.graph_pool_handle()
-        start = time.perf_counter()
-        allocated_before = torch.cuda.memory_allocated()
-        self.piecewise_backend = PiecewiseGraphBackend(
-            model=self.model,
-            kv_cache=self.kv_cache,
-            token_counts=piecewise_token_counts,
-            pool=self.graph_pool,
+        self.piecewise_backend, self.init_stats.piecewise_mixed = measure_setup_stage(
+            lambda: PiecewiseGraphBackend(
+                model=self.model,
+                kv_cache=self.kv_cache,
+                token_counts=piecewise_token_counts,
+                pool=self.graph_pool,
+            )
         )
-        self.init_stats.piecewise = self._measure_init(start, allocated_before)
 
-        start = time.perf_counter()
-        allocated_before = torch.cuda.memory_allocated()
         self.full_backend = FullGraphBackend(
             model=self.model,
             kv_cache=self.kv_cache,
@@ -65,17 +60,8 @@ class CudaGraphExecutor:
             token_counts=full_token_counts,
             pool=self.graph_pool,
         )
-        self.init_stats.full = self._measure_init(start, allocated_before)
-
-    @staticmethod
-    def _measure_init(start: float, allocated_before: int) -> ComponentInitStats:
-        allocated = torch.cuda.memory_allocated()
-        return ComponentInitStats(
-            seconds=time.perf_counter() - start,
-            memory=allocated - allocated_before,
-            memory_allocated=allocated,
-            memory_reserved=torch.cuda.memory_reserved(),
-        )
+        self.init_stats.full_mixed = self.full_backend.full_mixed_init
+        self.init_stats.decode = self.full_backend.decode_init
 
     def new_run_stats(self) -> CudaGraphExecutorStats:
         return CudaGraphExecutorStats(

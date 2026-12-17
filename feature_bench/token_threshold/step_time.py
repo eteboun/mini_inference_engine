@@ -6,11 +6,8 @@ import statistics
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from time import perf_counter
-from typing import TypeVar
 
 import torch
 from benchmark_framework.benchmark import BenchmarkConfig, BenchmarkResult, BenchmarkRun, ResultTable
@@ -23,12 +20,13 @@ from feature_bench.common import PAGE_SIZE, assign_pages, build_kv
 from model_loader import build_model
 from scheduler.graph_backend import PiecewiseGraphBackend
 from scheduler.mixed_module import FullMixedModule, MixedModule
+from scheduler.models import ComponentInitStats
+from scheduler.setup_measurement import measure_setup_stage
 
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 WARMUP_REPLAYS = 5
 MIB = 2 ** 20
-T = TypeVar("T")
 
 
 def timed(
@@ -58,29 +56,16 @@ def timed(
     return statistics.median(samples), statistics.pstdev(samples)
 
 
-def measure_setup_stage(
-        stage: str,
-        setup: Callable[[], T]
-) -> tuple[T, dict[str, str | int | float]]:
-    torch.cuda.synchronize()
-    start_allocated = torch.cuda.memory_allocated()
-    start_reserved = torch.cuda.memory_reserved()
-    torch.cuda.reset_peak_memory_stats()
-
-    start = perf_counter()
-    result = setup()
-    torch.cuda.synchronize()
-    seconds = perf_counter() - start
-
-    return result, {
+def setup_record(stage: str, stats: ComponentInitStats) -> dict[str, str | int | float]:
+    return {
         "stage": stage,
-        "seconds": seconds,
-        "start_allocated_bytes": start_allocated,
-        "start_reserved_bytes": start_reserved,
-        "allocated_bytes": torch.cuda.memory_allocated(),
-        "reserved_bytes": torch.cuda.memory_reserved(),
-        "peak_allocated_bytes": torch.cuda.max_memory_allocated(),
-        "peak_reserved_bytes": torch.cuda.max_memory_reserved(),
+        "seconds": stats.seconds,
+        "start_allocated_bytes": stats.start_memory_allocated,
+        "start_reserved_bytes": stats.start_memory_reserved,
+        "allocated_bytes": stats.memory_allocated,
+        "reserved_bytes": stats.memory_reserved,
+        "peak_allocated_bytes": stats.peak_memory_allocated,
+        "peak_reserved_bytes": stats.peak_memory_reserved,
     }
 
 
@@ -96,24 +81,22 @@ def run_worker(args: argparse.Namespace) -> None:
 
     torch._dynamo.config.recompile_limit = 256
 
-    model, model_stats = measure_setup_stage("Model load", lambda: build_model(args.model, torch.float16))
-    kv, kv_stats = measure_setup_stage("KV cache", lambda: build_kv(model, n_slots=n_slots))
+    model, model_stats = measure_setup_stage(lambda: build_model(args.model, torch.float16))
+    kv, kv_stats = measure_setup_stage(lambda: build_kv(model, n_slots=n_slots))
     pool = torch.cuda.graph_pool_handle()
 
     piecewise, piecewise_stats = measure_setup_stage(
-        f"Piecewise bucket {piecewise_bucket}",
         lambda: PiecewiseGraphBackend(model=model, kv_cache=kv, token_counts=[piecewise_bucket], pool=pool),
     )
-    graph_stages = [piecewise_stats]
+    graph_stages = [setup_record(f"Piecewise bucket {piecewise_bucket}", piecewise_stats)]
     full = {}
     for b in sorted(batch_sizes, reverse=True):
         full[b], full_stats = measure_setup_stage(
-            f"Full bucket {full_bucket}, batch {b}",
             lambda: FullMixedModule(model=model, kv_cache=kv, batch_size=b, token_count=full_bucket, pool=pool),
         )
-        graph_stages.append(full_stats)
+        graph_stages.append(setup_record(f"Full bucket {full_bucket}, batch {b}", full_stats))
 
-    setup_stages = [model_stats, kv_stats, *graph_stages]
+    setup_stages = [setup_record("Model load", model_stats), setup_record("KV cache", kv_stats), *graph_stages]
     graph_init_total_s = sum(point["seconds"] for point in graph_stages)
     setup_peak = {
         "peak_allocated_bytes": max(point["peak_allocated_bytes"] for point in setup_stages),

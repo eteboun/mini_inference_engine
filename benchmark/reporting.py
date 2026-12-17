@@ -92,23 +92,33 @@ def reference_tables(summary: OverallMetrics, n_requests: int) -> list[dict]:
 
 
 def init_table(init: InitStats) -> dict:
-    def row(name: str, stats: ComponentInitStats) -> list:
-        return [
-            name, stats.seconds, stats.memory / MIB,
-            stats.memory_allocated / MIB, stats.memory_reserved / MIB,
-        ]
-
-    rows = [["total", init.total_seconds, None, None, None]]
+    components = [
+        (field.name, stats)
+        for field in dataclasses.fields(InitStats)
+        if isinstance(stats := getattr(init, field.name), ComponentInitStats)
+    ]
+    total = ["total", init.total_seconds, None, None, None, None]
+    if components:
+        total[-2] = max(stats.peak_memory_allocated for _, stats in components) / MIB
+        total[-1] = max(stats.peak_memory_reserved for _, stats in components) / MIB
+    rows = [total]
     if init.calibration_seconds is not None:
-        rows.append(["calibration", init.calibration_seconds, None, None, None])
-    for field in dataclasses.fields(InitStats):
-        stats = getattr(init, field.name)
-        if isinstance(stats, ComponentInitStats):
-            rows.append(row(field.name, stats))
+        rows.append(["calibration", init.calibration_seconds, None, None, None, None])
+    rows.extend(
+        [
+            name, stats.seconds,
+            stats.memory_allocated / MIB, stats.memory_reserved / MIB,
+            stats.peak_memory_allocated / MIB, stats.peak_memory_reserved / MIB,
+        ]
+        for name, stats in components
+    )
 
     return {
         "title": "Init",
-        "columns": ["component", "seconds", "memory (MiB)", "allocated (MiB)", "reserved (MiB)"],
+        "columns": [
+            "component", "seconds", "allocated after (MiB)", "reserved after (MiB)",
+            "peak allocated (MiB)", "peak reserved (MiB)",
+        ],
         "rows": rows,
     }
 
