@@ -9,7 +9,7 @@ from transformers import GenerationConfig
 
 from benchmark.client import benchmark
 from benchmark.reporting import ServeResult
-from scheduler.models import InitStats, GeneralStats
+from scheduler.models import InitStats
 from scheduler.scheduler import Scheduler
 
 ENGINES = ["ours", "ours-fp8", "vllm", "vllm-fp8"]
@@ -52,7 +52,7 @@ class OursServer:
         self.thread.start()
 
     def serve(self, requests: list[list[int]], arrivals: list[float]) -> ServeResult:
-        self.engine.tracker.run = GeneralStats()
+        self.engine.reset_run_stats()
 
         output = asyncio.run(
             benchmark(

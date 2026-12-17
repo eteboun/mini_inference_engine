@@ -1,3 +1,4 @@
+from collections import Counter
 import time
 
 import torch
@@ -74,6 +75,17 @@ class CudaGraphExecutor:
             memory=allocated - allocated_before,
             memory_allocated=allocated,
             memory_reserved=torch.cuda.memory_reserved(),
+        )
+
+    def new_run_stats(self) -> CudaGraphExecutorStats:
+        return CudaGraphExecutorStats(
+            decode_steps=Counter(dict.fromkeys(self.full_backend.decode_modules, 0)),
+            full_mixed_steps=Counter({
+                (batch_size, token_count): 0
+                for batch_size, modules in self.full_backend.mixed_modules.items()
+                for token_count in modules
+            }),
+            piecewise_mixed_steps=Counter(dict.fromkeys(self.piecewise_backend.mixed_modules, 0)),
         )
 
     def execute(

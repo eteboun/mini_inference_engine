@@ -6,7 +6,7 @@ from concurrent.futures import Future, InvalidStateError
 import torch
 from typing import ClassVar
 from scheduler.executor import CudaGraphExecutor
-from scheduler.models import Request, RequestResult, Tracker
+from scheduler.models import GeneralStats, Request, RequestResult, Tracker
 
 
 class Scheduler:
@@ -100,6 +100,7 @@ class Scheduler:
         )
         self.kv_cache = self.executor.kv_cache
         self.tracker = Tracker(init=self.executor.init_stats)
+        self.reset_run_stats()
 
         self.requests = queue.Queue()
         self.preempted: list[Request] = []
@@ -115,6 +116,9 @@ class Scheduler:
         self.open = True
 
         self.tracker.init.total_seconds = time.perf_counter() - init_start
+
+    def reset_run_stats(self) -> None:
+        self.tracker.run = GeneralStats(executor=self.executor.new_run_stats())
 
     def _reset_occupancy(self) -> None:
         self._empty_pages: set[int] = self.page_ids - {self.kv_cache.unused_idx}
