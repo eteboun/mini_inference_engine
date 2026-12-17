@@ -37,7 +37,7 @@ class FullGraphBackend:
                 for token_count in reversed(token_counts)
                 if token_count >= batch_size or token_count == token_counts[-1]
             }
-            for batch_size in reversed(batch_sizes)
+            for batch_size in reversed(batch_sizes) if token_counts
         }
 
         self.decode_modules = {

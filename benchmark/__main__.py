@@ -24,6 +24,7 @@ from benchmark.reporting import RESULTS_DIR, ServeResult, environment, git_state
 from benchmark.serve import ENGINES, QUANTIZATION, build_server, load_eos_token_ids
 from benchmark.workload import WorkloadInfo, build_workload, poisson_arrivals
 from common import MODEL_ID
+from scheduler.scheduler import Scheduler
 
 
 def parse_args() -> argparse.Namespace:
@@ -43,11 +44,25 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--n-slots", type=int, default=33)
     parser.add_argument("--page-size", type=int, default=16)
     parser.add_argument("--token-budget", type=int, default=1024)
+    parser.add_argument(
+        "--piecewise-token-step", type=int, default=Scheduler.PIECEWISE_TOKEN_STEP,
+        help="Token interval between piecewise graph buckets for ours and ours-fp8.",
+    )
+    parser.add_argument(
+        "--full-graph-threshold", type=int, default=Scheduler.FULL_GRAPH_TOKEN_THRESHOLD,
+        help="Maximum mixed tokens routed to full graphs for ours and ours-fp8. Use 0 to disable full mixed.",
+    )
     parser.add_argument("--vllm-gpu-memory-utilization", type=float)
     parser.add_argument("--vllm-max-model-len", type=int)
     parser.add_argument("--worker-engine", choices=ENGINES, default=None)
     parser.add_argument("--experiment-dir", type=Path, help="Create or add runs to this serving experiment.")
     args = parser.parse_args()
+    selected_engines = [args.worker_engine] if args.worker_engine else args.engines
+    if any(engine in ("ours", "ours-fp8") for engine in selected_engines):
+        if not 0 <= args.full_graph_threshold < args.token_budget:
+            parser.error("--full-graph-threshold must be non-negative and less than --token-budget")
+        if args.piecewise_token_step <= 0 or args.token_budget % args.piecewise_token_step != 0:
+            parser.error("--piecewise-token-step must be positive and divide --token-budget")
 
     if not re.fullmatch(
         r"[a-z0-9]+(?:-[a-z0-9]+)*",
@@ -174,6 +189,8 @@ def run_engine(args: argparse.Namespace) -> None:
                         quantization=QUANTIZATION.get(engine),
                         vllm_gpu_memory_utilization=args.vllm_gpu_memory_utilization if engine.startswith("vllm") else None,
                         vllm_max_model_len=args.vllm_max_model_len if engine.startswith("vllm") else None,
+                        full_graph_threshold=args.full_graph_threshold if engine in ("ours", "ours-fp8") else None,
+                        piecewise_token_step=args.piecewise_token_step if engine in ("ours", "ours-fp8") else None,
                     ),
                     git=provenance,
                     environment=run_environment,

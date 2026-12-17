@@ -31,6 +31,8 @@ class ServingSettings:
     quantization: str | None
     vllm_gpu_memory_utilization: float | None
     vllm_max_model_len: int | None
+    full_graph_threshold: int | None = None
+    piecewise_token_step: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

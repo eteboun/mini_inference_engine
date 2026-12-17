@@ -28,7 +28,9 @@ class Scheduler:
             page_size: int,
             token_budget: int,
             dtype: torch.dtype,
-            quantization: str | None = None
+            quantization: str | None = None,
+            full_graph_threshold: int = FULL_GRAPH_TOKEN_THRESHOLD,
+            piecewise_token_step: int = PIECEWISE_TOKEN_STEP,
     ) -> None:
 
         init_start = time.perf_counter()
@@ -58,20 +60,25 @@ class Scheduler:
                 "token_budget must be greater than n_slots - 1."
             )
 
-        if token_budget <= self.FULL_GRAPH_TOKEN_THRESHOLD:
+        if not 0 <= full_graph_threshold < token_budget:
             raise ValueError(
-                "token_budget must be greater than FULL_GRAPH_TOKEN_THRESHOLD."
+                "full_graph_threshold must be non-negative and less than token_budget."
             )
 
-        if token_budget % self.PIECEWISE_TOKEN_STEP != 0:
+        if piecewise_token_step <= 0:
+            raise ValueError("piecewise_token_step must be positive.")
+
+        if token_budget % piecewise_token_step != 0:
             raise ValueError(
-                "token_budget must be a multiple of PIECEWISE_TOKEN_STEP."
+                "token_budget must be a multiple of piecewise_token_step."
             )
 
         self.max_new_tokens = max_new_tokens
         self.n_slots = n_slots
         self.page_size = page_size
         self.token_budget = token_budget
+        self.full_graph_threshold = full_graph_threshold
+        self.piecewise_token_step = piecewise_token_step
         self.eos_token_ids = frozenset(eos_token_ids)
 
         self.n_pages = math.ceil(self.KV_CACHE_CAPACITY / page_size)
@@ -124,20 +131,25 @@ class Scheduler:
         return sizes
 
     def _full_token_buckets(self) -> list[int]:
+        if self.full_graph_threshold == 0:
+            return []
+
         sizes = []
         size = self.MIN_TOKEN_BUCKET
-        while size < self.FULL_GRAPH_TOKEN_THRESHOLD:
+        while size < self.full_graph_threshold:
             sizes.append(size)
             size *= 2
 
-        sizes.append(self.FULL_GRAPH_TOKEN_THRESHOLD)
+        sizes.append(self.full_graph_threshold)
         return sizes
 
     def _piecewise_token_buckets(self) -> list[int]:
+        step = self.piecewise_token_step
+        first_bucket = (self.full_graph_threshold // step + 1) * step
         return list(range(
-            self.FULL_GRAPH_TOKEN_THRESHOLD + self.PIECEWISE_TOKEN_STEP,
-            self.token_budget + self.PIECEWISE_TOKEN_STEP,
-            self.PIECEWISE_TOKEN_STEP
+            first_bucket,
+            self.token_budget + step,
+            step
         ))
 
     def _required_pages(

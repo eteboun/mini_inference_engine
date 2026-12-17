@@ -44,7 +44,9 @@ class OursServer:
             page_size=args.page_size,
             token_budget=args.token_budget,
             dtype=torch.float16,
-            quantization=quantization
+            quantization=quantization,
+            full_graph_threshold=getattr(args, "full_graph_threshold", Scheduler.FULL_GRAPH_TOKEN_THRESHOLD),
+            piecewise_token_step=getattr(args, "piecewise_token_step", Scheduler.PIECEWISE_TOKEN_STEP),
         )
         self.thread = threading.Thread(target=self.engine.loop, daemon=True)
         self.thread.start()

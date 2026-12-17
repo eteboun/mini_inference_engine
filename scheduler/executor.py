@@ -21,7 +21,7 @@ class CudaGraphExecutor:
         piecewise_token_counts: list[int],
         quantization: str | None = None,
     ) -> None:
-        self.full_token_threshold = max(full_token_counts)
+        self.full_token_threshold = max(full_token_counts, default=0)
         self.init_stats = InitStats()
         start = time.perf_counter()
         allocated_before = torch.cuda.memory_allocated()
@@ -93,7 +93,7 @@ class CudaGraphExecutor:
             return module.forward(slot_ids=slot_ids)
 
         token_count = sum(map(len, prompts))
-        if token_count <= self.full_token_threshold:
+        if self.full_token_threshold and token_count <= self.full_token_threshold:
             module = self.full_backend.get_mixed_module(batch_size, token_count)
             run_stats.full_mixed_steps[(module.batch_size, module.token_count)] += 1
         else:
