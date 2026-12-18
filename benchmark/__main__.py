@@ -19,7 +19,8 @@ from benchmark.experiment import (
     serving_run_stats, serving_tables, write_experiment_report,
 )
 from benchmark.metrics import OverallMetrics, summarize
-from benchmark.reference import load_references
+from benchmark.workload_artifacts import load_or_create_workload
+from benchmark.shared.invocation import save_invocation
 from benchmark.reporting import RESULTS_DIR
 from benchmark.shared.config import environment, git_state, resolve_model_settings
 from benchmark.serve import ENGINES, QUANTIZATION, build_server, load_eos_token_ids
@@ -119,37 +120,39 @@ def run_engine(args: argparse.Namespace) -> None:
 
     workloads = {}
     for kind in args.kinds:
-        requests, info = build_workload(
+        workloads[kind] = load_or_create_workload(
+            experiment,
             tokenizer=tokenizer,
-            kind=kind,
-            n=args.n_requests,
-            seed=args.seed
-        )
-
-        references = load_references(
             model_id=args.model,
-            requests=requests,
-            eos_token_ids=eos_token_ids,
+            model_revision=revision,
+            kind=kind,
+            n_requests=args.n_requests,
+            seed=args.seed,
             max_new_tokens=args.max_new_tokens,
-            revision=revision,
+            eos_token_ids=eos_token_ids,
         )
-
-        workloads[kind] = requests, info, references
 
     server = build_server(engine, argparse.Namespace(**(vars(args) | {"model_revision": revision})), eos_token_ids)
 
     try:
-        warmup_requests, _ = build_workload(
-            tokenizer=tokenizer,
-            kind="mixed",
-            n=args.warmup_requests,
-            seed=args.seed
-        )
-
-        server.serve(
-            requests=warmup_requests,
-            arrivals=[0.0] * args.warmup_requests
-        )
+        warmup_artifact = None
+        if args.warmup_requests:
+            warmup_requests, _, _, warmup_artifact = load_or_create_workload(
+                experiment,
+                tokenizer=tokenizer,
+                model_id=args.model,
+                model_revision=revision,
+                kind="mixed",
+                n_requests=args.warmup_requests,
+                seed=args.seed,
+                max_new_tokens=args.max_new_tokens,
+                eos_token_ids=eos_token_ids,
+                warmup=True,
+            )
+            server.serve(
+                requests=warmup_requests,
+                arrivals=[0.0] * len(warmup_requests)
+            )
 
         provenance = git_state()
         run_environment = environment(engine)
@@ -164,7 +167,8 @@ def run_engine(args: argparse.Namespace) -> None:
         random.Random(args.seed).shuffle(configs)
 
         for repeat, kind, rate in configs:
-            requests, info, references = workloads[kind]
+            requests, info, references, workload_artifact = workloads[kind]
+            assert references is not None
 
             arrival_seed = args.seed + repeat
             trim = 0.0 if math.isinf(rate) else args.trim
@@ -197,6 +201,8 @@ def run_engine(args: argparse.Namespace) -> None:
                         kind=kind,
                         rate="inf" if math.isinf(rate) else rate,
                         model=args.model,
+                        workload_artifact=workload_artifact,
+                        warmup_artifact=warmup_artifact,
                         model_revision=args.model_revision,
                         resolved_model_revision=revision,
                         n_requests=args.n_requests,
@@ -275,6 +281,11 @@ def main() -> None:
     timestamp = datetime.now(timezone.utc)
     experiment_dir = args.experiment_dir or RESULTS_DIR / f"{args.short_title}-{timestamp:%Y%m%d-%H%M%S-%f}Z"
     experiment = open_serving_experiment(experiment_dir, title=args.short_title)
+    invocation = vars(args).copy()
+    invocation.pop("worker_engine")
+    invocation.pop("resolved_model_revision")
+    invocation["rates"] = ["inf" if math.isinf(rate) else rate for rate in args.rates]
+    save_invocation(experiment, invocation, timestamp=timestamp)
     with TemporaryDirectory() as temp_dir:
         gpu_path = Path(temp_dir) / f"gpu-{timestamp:%Y%m%d-%H%M%S-%f}Z.csv"
         gpu_log = start_gpu_log(gpu_path)

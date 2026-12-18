@@ -21,6 +21,7 @@ class ServingSettings:
     model: str
     model_revision: str | None
     resolved_model_revision: str
+    workload_artifact: str
     n_requests: int
     repeats: int
     warmup_requests: int
@@ -35,6 +36,7 @@ class ServingSettings:
     vllm_max_model_len: int | None
     full_graph_threshold: int | None = None
     piecewise_token_step: int | None = None
+    warmup_artifact: str | None = None
 
 
 @dataclass
