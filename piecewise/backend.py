@@ -1,5 +1,3 @@
-# Piecewise torch.compile backend'i: graph'ı attention noktalarından böler, attention içermeyen
-# parçaları inductor ile derleyip CUDA graph olarak capture eder, gather + attention gruplarını eager bırakır.
 import torch
 from torch._inductor.compile_fx import compile_fx
 

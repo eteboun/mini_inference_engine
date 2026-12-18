@@ -1,8 +1,3 @@
-# GQA causal varlen mixed attention (chunked prefill + decode, KV_LENS'ten devam eden,
-# flash-attention tarzı): her program BLOCK_M token x bir kv head'in GROUP_SIZE q head'ini
-# işler, K/V'yi causal sınıra kadar blok blok gezer (online softmax), çıkışı doğrudan yazar.
-# host: attn.core.mixed_gqa_attention
-# gövde ASCII olmalı, bkz. kernels/decode_attention.py'deki not
 import triton
 import triton.language as tl
 

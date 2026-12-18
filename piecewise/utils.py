@@ -3,12 +3,10 @@ from torch.fx.passes.split_module import split_module
 
 
 def is_attention(node) -> bool:
-    # op, attn.core import edilince kayıt ediliyor
     return node.op == "call_function" and node.target is torch.ops.inference.gqa_mixed_attention.default
 
 
 def create_partition(gm) -> dict:
-    # graph parçaları çift, kv_lens gather + attention grupları tek numaralı
     part = 0
     ids = {}
 
