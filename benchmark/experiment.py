@@ -1,42 +1,127 @@
 """Data contracts and report adapters for the serving experiment."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from statistics import median
+from typing import Literal
 
 from benchmark_framework.benchmark import JsonValue, ResultTable
 from benchmark_framework.experiment import Experiment
 
+from benchmark.shared.config import ModelSettings
 from benchmark.metrics import OverallMetrics, TimedResult
 from benchmark.reporting import ServeResult, build_tables
 from benchmark.html_report import render_benchmark_report
-from scheduler.models import GeneralStats, InitStats
+from scheduler.models import GeneralStats, InitStats, SchedulerConfig
 
 
 @dataclass(frozen=True)
-class ServingSettings:
-    engine: str
-    kind: str
-    rate: float | str
-    model: str
-    model_revision: str | None
-    resolved_model_revision: str
-    workload_artifact: str
-    n_requests: int
-    repeats: int
-    warmup_requests: int
-    max_new_tokens: int
+class SchedulerSettings:
+    eos_token_ids: list[int]
     max_active_requests: int
     page_size: int
     token_budget: int
-    seed: int
-    trim: float
+    dtype: str
     quantization: str | None
-    vllm_gpu_memory_utilization: float | None
-    vllm_max_model_len: int | None
-    full_graph_threshold: int | None = None
-    piecewise_token_step: int | None = None
+    full_graph_threshold: int
+    piecewise_token_step: int
+    n_slots: int
+    n_pages: int
+    kv_cache_capacity: int
+    max_decode_batch_size: int
+    min_token_bucket: int
+    decode_batch_buckets: list[int]
+    full_token_buckets: list[int]
+    piecewise_token_buckets: list[int]
+
+    @classmethod
+    def from_config(cls, config: SchedulerConfig) -> "SchedulerSettings":
+        values = asdict(config)
+        del values["model_id"], values["model_revision"], values["max_new_tokens"]
+        for name in ("eos_token_ids", "decode_batch_buckets", "full_token_buckets", "piecewise_token_buckets"):
+            values[name] = list(values[name])
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class VllmSettings:
+    max_num_seqs: int
+    max_num_batched_tokens: int
+    gpu_memory_utilization: float
+    max_model_len: int
+    quantization: str | None
+    dtype: str
+    tokenizer_revision: str | None
+
+
+@dataclass(frozen=True)
+class WorkloadSettings:
+    kind: Literal["short", "long", "mixed"]
+    n_requests: int
+    prompt_seed: int
+    workload_artifact: str
+    warmup_requests: int
     warmup_artifact: str | None = None
+
+
+@dataclass(frozen=True)
+class ClientParameters:
+    request_rate: float | Literal["inf"]
+    arrival_policy: Literal["poisson", "all_at_once"]
+    arrival_seed_base: int
+
+
+@dataclass(frozen=True)
+class EngineConfig:
+    engine: Literal["ours", "ours-fp8", "vllm", "vllm-fp8"]
+    max_new_tokens: int
+    scheduler: SchedulerSettings | None = None
+    vllm: VllmSettings | None = None
+
+
+@dataclass(frozen=True)
+class RunParameters:
+    repeats: int
+    repeat_in_separate_processes: bool
+    effective_trim: float
+    cache_state: Literal["cold", "reused", "unknown"]
+    process_repeat: int | None = None
+
+
+@dataclass(frozen=True)
+class WorkerConfig:
+    engine: str
+    experiment_dir: str
+    note: str
+    model: str
+    model_revision: str | None
+    resolved_model_revision: str
+    kinds: list[str]
+    rates: list[float | Literal["inf"]]
+    repeats: int
+    warmup_requests: int
+    trim: float
+    n_requests: int
+    seed: int
+    max_new_tokens: int
+    max_active_requests: int
+    token_budget: int
+    worker_repeat: int | None
+    cache_state: Literal["cold", "reused", "unknown"]
+    page_size: int | None = None
+    piecewise_token_step: int | None = None
+    full_graph_threshold: int | None = None
+    vllm_gpu_memory_utilization: float | None = None
+    vllm_max_model_len: int | None = None
+
+
+@dataclass(frozen=True)
+class ServingRunSettings:
+    model: ModelSettings
+    workload: WorkloadSettings
+    client_parameters: ClientParameters
+    engine_config: EngineConfig
+    run_parameters: RunParameters
 
 
 @dataclass
@@ -54,7 +139,7 @@ class ServingMeasurement:
 
 def open_serving_experiment(path: Path, *, title: str | None = None) -> Experiment:
     contracts = dict(
-        settings_contract=ServingSettings,
+        settings_contract=ServingRunSettings,
         record_contract=ServingMeasurement,
         report_renderer=render_benchmark_report,
     )
@@ -68,7 +153,9 @@ def open_serving_experiment(path: Path, *, title: str | None = None) -> Experime
     return Experiment.load(path, **contracts)
 
 
-def serving_run_stats(run: GeneralStats | None) -> dict[str, JsonValue] | None:
+def serving_run_stats(
+        run: GeneralStats | None
+) -> dict[str, JsonValue] | None:
     if run is None:
         return None
 
@@ -90,7 +177,9 @@ def serving_run_stats(run: GeneralStats | None) -> dict[str, JsonValue] | None:
     }
 
 
-def serving_tables(measurements: dict[int, tuple[OverallMetrics, ServeResult]]) -> list[ResultTable]:
+def serving_tables(
+        measurements: dict[int, tuple[OverallMetrics, ServeResult]]
+) -> list[ResultTable]:
     ordered = sorted(measurements.items())
     summary = ResultTable(
         "Results by repeat",
