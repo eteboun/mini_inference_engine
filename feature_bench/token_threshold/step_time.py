@@ -11,11 +11,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import torch
-from benchmark_framework.benchmark import BenchmarkConfig, BenchmarkResult, BenchmarkRun, ResultTable
+from benchmark_framework.benchmark import (BenchmarkConfig, BenchmarkResult,
+                                           BenchmarkRun, ResultTable)
 from benchmark_framework.experiment import Experiment
 
+from benchmark.shared.compile_cache import isolated_compile_cache
+from benchmark.shared.invocation import save_invocation
 from benchmark.html_report import render_benchmark_report
-from benchmark.shared.config import environment, git_state
+from benchmark.shared.config import (
+    EnvironmentMetadata,
+    GitMetadata,
+    ModelSettings,
+    environment,
+    git_state,
+    resolve_model_settings
+)
 from common import MODEL_ID
 from feature_bench.common import PAGE_SIZE, assign_pages, build_kv
 from model_loader import build_model
@@ -31,25 +41,35 @@ MIB = 2 ** 20
 
 
 @dataclass(frozen=True)
-class StepTimeSettings:
-    model: str
-    dtype: str
+class StepTimeReplaySettings:
     token_count: int
     batch_size: int
-    full_bucket: int
-    piecewise_bucket: int
-    context: int
     iters: int
     repeats: int
     warmup_replays: int
 
 
 @dataclass(frozen=True)
-class StepTimeMeasurement:
-    B: int
-    T: int
+class StepTimeSetupSettings:
+    dtype: str
+    context: int
     full_bucket: int
     piecewise_bucket: int
+    captured_batch_sizes: list[int]
+    n_slots: int
+    pages_per_slot: int
+    cache_state: str
+
+
+@dataclass(frozen=True)
+class StepTimeSettings:
+    model: ModelSettings
+    replay: StepTimeReplaySettings
+    setup: StepTimeSetupSettings
+
+
+@dataclass(frozen=True)
+class StepTimeMeasurement:
     full_ms: float
     full_sd: float
     piecewise_ms: float
@@ -86,7 +106,10 @@ def timed(
     return statistics.median(samples), statistics.pstdev(samples)
 
 
-def setup_record(stage: str, stats: ComponentInitStats) -> dict[str, str | int | float]:
+def setup_record(
+        stage: str,
+        stats: ComponentInitStats
+) -> dict[str, str | int | float]:
     return {
         "stage": stage,
         "seconds": stats.seconds,
@@ -111,22 +134,45 @@ def run_worker(args: argparse.Namespace) -> None:
 
     torch._dynamo.config.recompile_limit = 256
 
-    model, model_stats = measure_setup_stage(lambda: build_model(args.model, torch.float16))
-    kv, kv_stats = measure_setup_stage(lambda: build_kv(model, n_slots=n_slots))
+    model, model_stats = measure_setup_stage(
+        lambda: build_model(
+            args.model,
+            torch.float16,
+            revision=args.resolved_model_revision
+        )
+    )
+    kv, kv_stats = measure_setup_stage(
+        lambda: build_kv(model, n_slots=n_slots)
+    )
     pool = torch.cuda.graph_pool_handle()
 
     piecewise, piecewise_stats = measure_setup_stage(
-        lambda: PiecewiseGraphBackend(model=model, kv_cache=kv, token_counts=[piecewise_bucket], pool=pool),
+        lambda: PiecewiseGraphBackend(
+            model=model, kv_cache=kv,
+            token_counts=[piecewise_bucket], pool=pool
+        ),
     )
+
     graph_stages = [setup_record(f"Piecewise bucket {piecewise_bucket}", piecewise_stats)]
     full = {}
-    for b in sorted(batch_sizes, reverse=True):
+    captured_batch_sizes = sorted(batch_sizes, reverse=True)
+    for b in captured_batch_sizes:
         full[b], full_stats = measure_setup_stage(
-            lambda: FullMixedModule(model=model, kv_cache=kv, batch_size=b, token_count=full_bucket, pool=pool),
+            lambda: FullMixedModule(
+                model=model, kv_cache=kv,
+                batch_size=b, token_count=full_bucket,
+                pool=pool
+            ),
         )
-        graph_stages.append(setup_record(f"Full bucket {full_bucket}, batch {b}", full_stats))
+        graph_stages.append(setup_record(
+            f"Full bucket {full_bucket}, batch {b}", full_stats
+        ))
 
-    setup_stages = [setup_record("Model load", model_stats), setup_record("KV cache", kv_stats), *graph_stages]
+    setup_stages = [
+        setup_record("Model load", model_stats),
+        setup_record("KV cache", kv_stats),
+        *graph_stages
+    ]
     graph_init_total_s = sum(point["seconds"] for point in graph_stages)
     setup_peak = {
         "peak_allocated_bytes": max(point["peak_allocated_bytes"] for point in setup_stages),
@@ -134,7 +180,19 @@ def run_worker(args: argparse.Namespace) -> None:
     }
 
     pages_per_slot = math.ceil((args.context + max(args.token_counts)) / PAGE_SIZE)
-    assign_pages(kv, slot_ids=list(range(1, n_slots)), pages_per_slot=pages_per_slot, context=args.context)
+    assign_pages(
+        kv, slot_ids=list(range(1, n_slots)),
+        pages_per_slot=pages_per_slot, context=args.context
+    )
+    setup = {
+        "dtype": "float16",
+        "context": args.context,
+        "full_bucket": full_bucket,
+        "piecewise_bucket": piecewise_bucket,
+        "captured_batch_sizes": captured_batch_sizes,
+        "n_slots": n_slots,
+        "pages_per_slot": pages_per_slot,
+    }
 
     with open(args.worker_out, "w", encoding="utf-8") as f:
         for b in batch_sizes:
@@ -149,6 +207,7 @@ def run_worker(args: argparse.Namespace) -> None:
                 iters=args.iters,
                 repeats=args.repeats
             )
+
             piecewise_ms, piecewise_sd = timed(
                 piecewise.get_mixed_module(piecewise_bucket),
                 prompts=prompts,
@@ -158,16 +217,16 @@ def run_worker(args: argparse.Namespace) -> None:
             )
 
             row = {
-                "B": b, "T": token_count,
-                "full_bucket": full_bucket, "piecewise_bucket": piecewise_bucket,
                 "full_ms": full_ms, "full_sd": full_sd,
                 "piecewise_ms": piecewise_ms, "piecewise_sd": piecewise_sd,
                 "setup_stages": setup_stages,
                 "cuda_setup_peak": setup_peak,
                 "graph_init_total_s": graph_init_total_s,
             }
-            f.write(json.dumps(row) + "\n")
-            print(row, flush=True)
+
+            output = {"batch_size": b, "setup": setup, "measurement": row}
+            f.write(json.dumps(output) + "\n")
+            print({"token_count": token_count, "batch_size": b, **row}, flush=True)
 
 
 def replay_difference(row: dict) -> float:
@@ -178,30 +237,33 @@ def save_measurement(
         experiment: Experiment,
         args: argparse.Namespace,
         row: dict,
-        git: dict,
-        env: dict
+        model: ModelSettings,
+        setup: StepTimeSetupSettings,
+        git: GitMetadata,
+        env: EnvironmentMetadata,
+        *,
+        token_count: int,
+        batch_size: int,
 ) -> None:
-    token_count, batch_size = row["T"], row["B"]
     short_title = (
         f"step-time-t{token_count}-b{batch_size}"
-        f"-fb{row['full_bucket']}-pb{row['piecewise_bucket']}-ctx{args.context}"
+        f"-fb{setup.full_bucket}-pb{setup.piecewise_bucket}-ctx{setup.context}"
     )
     config = BenchmarkConfig(
         benchmark="step_time",
         short_title=short_title,
         note=args.title,
-        settings={
-            "model": args.model,
-            "dtype": "float16",
-            "token_count": token_count,
-            "batch_size": batch_size,
-            "full_bucket": row["full_bucket"],
-            "piecewise_bucket": row["piecewise_bucket"],
-            "context": args.context,
-            "iters": args.iters,
-            "repeats": args.repeats,
-            "warmup_replays": WARMUP_REPLAYS,
-        },
+        settings=asdict(StepTimeSettings(
+            model=model,
+            replay=StepTimeReplaySettings(
+                token_count=token_count,
+                batch_size=batch_size,
+                iters=args.iters,
+                repeats=args.repeats,
+                warmup_replays=WARMUP_REPLAYS,
+            ),
+            setup=setup,
+        )),
         git=asdict(git),
         environment=env.to_dict("ours"),
     )
@@ -233,10 +295,14 @@ def save_measurement(
             ],
         ],
     )
+
     experiment.add_benchmark(
         BenchmarkRun(
             config,
-            BenchmarkResult(tables=[table, setup_table], records=[row])
+            BenchmarkResult(
+                tables=[table, setup_table],
+                records=[row]
+            )
         )
     )
 
@@ -245,6 +311,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--title", default=None)
     parser.add_argument("--model", default=MODEL_ID)
+    parser.add_argument("--model-revision", help="Hugging Face revision for the model.")
     parser.add_argument("--batch-sizes", type=int, nargs="+", default=[1, 2, 4, 8, 16, 32])
     parser.add_argument("--token-counts", type=int, nargs="+", required=True)
     parser.add_argument("--full-bucket", type=int, help="Use this full graph bucket for every token count.")
@@ -271,6 +338,8 @@ def main() -> None:
         parser.error("--piecewise-bucket-step must be positive")
 
     if args.worker is not None:
+        model_settings = resolve_model_settings(args.model, args.model_revision)
+        args.resolved_model_revision = model_settings.resolved_model_revision
         run_worker(args)
         return
 
@@ -281,6 +350,7 @@ def main() -> None:
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", experiment_name) is None:
         parser.error("--experiment-name must start with a letter or digit and use only letters, digits, '-' or '_'")
 
+    model_settings = resolve_model_settings(args.model, args.model_revision)
     timestamp = datetime.now(timezone.utc)
     experiment_dir = args.experiment_dir or args.results_dir / f"{experiment_name}-{timestamp:%Y%m%d-%H%M%S-%f}Z"
     contracts = dict(
@@ -297,6 +367,14 @@ def main() -> None:
             methodology="Compare full and piecewise CUDA graph replay on the same inputs. Each run is one token count and batch size pair.",
             **contracts,
         )
+
+    invocation = {
+        name: value
+        for name, value in vars(args).items()
+        if name not in ("worker", "worker_out")
+    }
+
+    save_invocation(experiment, invocation, timestamp=timestamp)
     git, env = git_state(), environment("ours")
 
     bucket_args = []
@@ -311,25 +389,33 @@ def main() -> None:
             if token_count < min(args.batch_sizes):
                 continue
 
-            subprocess.run(
-                [
-                    sys.executable, "-m", "feature_bench.token_threshold.step_time",
-                    "--model", args.model,
-                    "--batch-sizes", *map(str, args.batch_sizes),
-                    "--token-counts", *map(str, args.token_counts),
-                    "--context", str(args.context),
-                    "--iters", str(args.iters),
-                    "--repeats", str(args.repeats),
-                    "--worker", str(token_count),
-                    "--worker-out", str(worker_out),
-                    *bucket_args,
-                ],
-                check=True,
-            )
+            with isolated_compile_cache(directory=tmp) as worker_env:
+                subprocess.run(
+                    [
+                        sys.executable, "-m", "feature_bench.token_threshold.step_time",
+                        "--model", args.model,
+                        "--model-revision", model_settings.resolved_model_revision,
+                        "--batch-sizes", *map(str, args.batch_sizes),
+                        "--token-counts", *map(str, args.token_counts),
+                        "--context", str(args.context),
+                        "--iters", str(args.iters),
+                        "--repeats", str(args.repeats),
+                        "--worker", str(token_count),
+                        "--worker-out", str(worker_out),
+                        *bucket_args,
+                    ],
+                    check=True,
+                    env=worker_env,
+                )
 
             with worker_out.open(encoding="utf-8") as f:
                 for line in f:
-                    save_measurement(experiment, args, json.loads(line), git, env)
+                    output = json.loads(line)
+                    setup = StepTimeSetupSettings(**output["setup"], cache_state="cold")
+                    save_measurement(
+                        experiment, args, output["measurement"], model_settings, setup, git, env,
+                        token_count=token_count, batch_size=output["batch_size"],
+                    )
 
     path = experiment.write_report(metrics={
         "Full (ms)": lambda result: result["records"][0]["full_ms"],
