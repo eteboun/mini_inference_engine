@@ -114,7 +114,8 @@ prompt and generated tokens.
 Feature benchmarks write reports to each feature's `results/` folder by default.
 
 ```bash
-python -m feature_bench.piecewise.piecewise_vs_full --title "<what this run tests>"
+python -m feature_bench.piecewise.piecewise_vs_full \
+  --title "<what this run tests>" --pages-per-slot 64 --token-counts 32 64 96 128 160
 python -m feature_bench.token_threshold.step_time \
   --experiment-name step-time-no-padding \
   --title "Qwen2.5-1.5B FP16: full vs piecewise mixed graphs" \
