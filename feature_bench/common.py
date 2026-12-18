@@ -1,10 +1,11 @@
 import json
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
 import torch
 
-from benchmark.reporting import environment, git_state
+from benchmark.shared.config import environment, git_state
 from benchmark.html_report import render_report
 from kv_cache.storage import KVStorage
 
@@ -45,8 +46,8 @@ def save_report(
         "title": title,
         "benchmark": name,
         "timestamp": now.isoformat(timespec="seconds"),
-        "git": git_state(),
-        "env": environment("ours"),
+        "git": asdict(git_state()),
+        "env": environment("ours").to_dict("ours"),
         "settings": settings,
         "tables": tables,
     }

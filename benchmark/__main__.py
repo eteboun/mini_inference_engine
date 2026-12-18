@@ -20,7 +20,8 @@ from benchmark.experiment import (
 )
 from benchmark.metrics import OverallMetrics, summarize
 from benchmark.reference import load_references
-from benchmark.reporting import RESULTS_DIR, ServeResult, environment, git_state
+from benchmark.reporting import RESULTS_DIR
+from benchmark.shared.config import environment, git_state, resolve_model_settings
 from benchmark.serve import ENGINES, QUANTIZATION, build_server, load_eos_token_ids
 from benchmark.workload import WorkloadInfo, build_workload, poisson_arrivals
 from common import MODEL_ID
@@ -32,6 +33,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--short-title", required=True, help="Title and default folder prefix for a new experiment.")
     parser.add_argument("--note", default="", help="Describe what the run measures or compares.")
     parser.add_argument("--model", default=MODEL_ID)
+    parser.add_argument("--model-revision")
+    parser.add_argument("--resolved-model-revision", help=argparse.SUPPRESS)
     parser.add_argument("--engines", nargs="+", choices=ENGINES, default=["ours", "vllm"])
     parser.add_argument("--kinds", nargs="+", choices=["short", "long", "mixed"], default=["short", "long", "mixed"])
     parser.add_argument("--rates", type=float, nargs="+", default=[4.0, 8.0, float("inf")])
@@ -110,8 +113,9 @@ def run_engine(args: argparse.Namespace) -> None:
     engine: str = args.worker_engine
     experiment = open_serving_experiment(args.experiment_dir)
 
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
-    eos_token_ids = load_eos_token_ids(args.model, tokenizer)
+    revision = args.resolved_model_revision or resolve_model_settings(args.model, args.model_revision).resolved_model_revision
+    tokenizer = AutoTokenizer.from_pretrained(args.model, revision=revision)
+    eos_token_ids = load_eos_token_ids(args.model, tokenizer, revision=revision)
 
     workloads = {}
     for kind in args.kinds:
@@ -126,12 +130,13 @@ def run_engine(args: argparse.Namespace) -> None:
             model_id=args.model,
             requests=requests,
             eos_token_ids=eos_token_ids,
-            max_new_tokens=args.max_new_tokens
+            max_new_tokens=args.max_new_tokens,
+            revision=revision,
         )
 
         workloads[kind] = requests, info, references
 
-    server = build_server(engine, args, eos_token_ids)
+    server = build_server(engine, argparse.Namespace(**(vars(args) | {"model_revision": revision})), eos_token_ids)
 
     try:
         warmup_requests, _ = build_workload(
@@ -192,6 +197,8 @@ def run_engine(args: argparse.Namespace) -> None:
                         kind=kind,
                         rate="inf" if math.isinf(rate) else rate,
                         model=args.model,
+                        model_revision=args.model_revision,
+                        resolved_model_revision=revision,
                         n_requests=args.n_requests,
                         repeats=args.repeats,
                         warmup_requests=args.warmup_requests,
@@ -207,8 +214,8 @@ def run_engine(args: argparse.Namespace) -> None:
                         full_graph_threshold=args.full_graph_threshold if engine in ("ours", "ours-fp8") else None,
                         piecewise_token_step=args.piecewise_token_step if engine in ("ours", "ours-fp8") else None,
                     )),
-                    git=provenance,
-                    environment=run_environment,
+                    git=asdict(provenance),
+                    environment=run_environment.to_dict(engine),
                 )
                 runs[key] = experiment.start_benchmark(config)
                 measurements[key] = {}
@@ -264,6 +271,7 @@ def main() -> None:
         run_engine(args)
         return
 
+    revision = resolve_model_settings(args.model, args.model_revision).resolved_model_revision
     timestamp = datetime.now(timezone.utc)
     experiment_dir = args.experiment_dir or RESULTS_DIR / f"{args.short_title}-{timestamp:%Y%m%d-%H%M%S-%f}Z"
     experiment = open_serving_experiment(experiment_dir, title=args.short_title)
@@ -277,6 +285,7 @@ def main() -> None:
                     [
                         sys.executable, "-m", "benchmark", *sys.argv[1:],
                         "--worker-engine", engine,
+                        "--resolved-model-revision", revision,
                         "--experiment-dir", str(experiment_dir),
                     ],
                     check=True,

@@ -16,6 +16,7 @@ def build_model(
         quantization: str | None = None,
         fp8_projections: frozenset[str] = ALL_PROJECTIONS,
         *,
+        revision: str | None = None,
         attention_backend: str = "triton",
 ):
     if quantization not in QUANTIZATIONS:
@@ -28,14 +29,14 @@ def build_model(
     if attention_backend == "eager":
         load_kwargs["attn_implementation"] = "eager"
     model = AutoModelForCausalLM.from_pretrained(
-        model_id, dtype=dtype, **load_kwargs
+        model_id, dtype=dtype, revision=revision, **load_kwargs
     ).to("cuda").eval()
     model.calibration_seconds = None
     if quantization == "fp8":
         if attention_backend == "triton":
             wrap_qwen2_attention(model, merge_qkv=True)
         use_fp8(model, fp8_projections)
-        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision)
         start = time.perf_counter()
         calibrate(model, tokenizer)
         torch.cuda.synchronize()

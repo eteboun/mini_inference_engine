@@ -6,7 +6,7 @@ from concurrent.futures import Future, InvalidStateError
 import torch
 from typing import ClassVar
 from scheduler.executor import CudaGraphExecutor
-from scheduler.models import GeneralStats, Request, RequestResult, Tracker
+from scheduler.models import GeneralStats, Request, RequestResult, SchedulerConfig, Tracker
 
 
 class Scheduler:
@@ -31,6 +31,7 @@ class Scheduler:
             quantization: str | None = None,
             full_graph_threshold: int = FULL_GRAPH_TOKEN_THRESHOLD,
             piecewise_token_step: int = PIECEWISE_TOKEN_STEP,
+            model_revision: str | None = None,
     ) -> None:
 
         init_start = time.perf_counter()
@@ -62,15 +63,40 @@ class Scheduler:
                 f"max_new_tokens can't need more than {self.n_pages - 1} pages."
             )
 
+        decode_batch_buckets = self._decode_batch_buckets()
+        full_token_buckets = self._full_token_buckets()
+        piecewise_token_buckets = self._piecewise_token_buckets()
+        self.config = SchedulerConfig(
+            model_id=model_id,
+            model_revision=model_revision,
+            eos_token_ids=tuple(sorted(self.eos_token_ids)),
+            max_new_tokens=self.max_new_tokens,
+            max_active_requests=max_active_requests,
+            page_size=self.page_size,
+            token_budget=self.token_budget,
+            dtype=str(dtype),
+            quantization=quantization,
+            full_graph_threshold=self.full_graph_threshold,
+            piecewise_token_step=self.piecewise_token_step,
+            n_slots=self.n_slots,
+            n_pages=self.n_pages,
+            kv_cache_capacity=self.KV_CACHE_CAPACITY,
+            max_decode_batch_size=self.MAX_DECODE_BATCH_SIZE,
+            min_token_bucket=self.MIN_TOKEN_BUCKET,
+            decode_batch_buckets=tuple(decode_batch_buckets),
+            full_token_buckets=tuple(full_token_buckets),
+            piecewise_token_buckets=tuple(piecewise_token_buckets),
+        )
         self.executor = CudaGraphExecutor(
             model_id=model_id,
+            model_revision=model_revision,
             dtype=dtype,
             kv_cache_capacity=self.KV_CACHE_CAPACITY,
             n_slots=self.n_slots,
             page_size=page_size,
-            batch_sizes=self._decode_batch_buckets(),
-            full_token_counts=self._full_token_buckets(),
-            piecewise_token_counts=self._piecewise_token_buckets(),
+            batch_sizes=decode_batch_buckets,
+            full_token_counts=full_token_buckets,
+            piecewise_token_counts=piecewise_token_buckets,
             quantization=quantization,
         )
         self.kv_cache = self.executor.kv_cache

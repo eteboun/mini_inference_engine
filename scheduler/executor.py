@@ -21,11 +21,12 @@ class CudaGraphExecutor:
         full_token_counts: list[int],
         piecewise_token_counts: list[int],
         quantization: str | None = None,
+        model_revision: str | None = None,
     ) -> None:
         self.full_token_threshold = max(full_token_counts, default=0)
         self.init_stats = InitStats()
         self.model, self.init_stats.model = measure_setup_stage(
-            lambda: build_model(model_id, dtype, quantization)
+            lambda: build_model(model_id, dtype, quantization, revision=model_revision)
         )
         self.init_stats.calibration_seconds = self.model.calibration_seconds
 

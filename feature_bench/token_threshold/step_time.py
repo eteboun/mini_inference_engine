@@ -6,7 +6,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,7 +15,7 @@ from benchmark_framework.benchmark import BenchmarkConfig, BenchmarkResult, Benc
 from benchmark_framework.experiment import Experiment
 
 from benchmark.html_report import render_benchmark_report
-from benchmark.reporting import environment, git_state
+from benchmark.shared.config import environment, git_state
 from common import MODEL_ID
 from feature_bench.common import PAGE_SIZE, assign_pages, build_kv
 from model_loader import build_model
@@ -202,8 +202,8 @@ def save_measurement(
             "repeats": args.repeats,
             "warmup_replays": WARMUP_REPLAYS,
         },
-        git=git,
-        environment=env,
+        git=asdict(git),
+        environment=env.to_dict("ours"),
     )
     table = ResultTable(
         title="Replay time",

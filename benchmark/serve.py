@@ -16,8 +16,11 @@ ENGINES = ["ours", "ours-fp8", "vllm", "vllm-fp8"]
 QUANTIZATION = {"ours-fp8": "fp8", "vllm-fp8": "fp8_per_tensor"}
 
 
-def load_eos_token_ids(model_id: str, tokenizer) -> set[int]:
-    eos = GenerationConfig.from_pretrained(model_id).eos_token_id
+def load_eos_token_ids(model_id: str, tokenizer, *, revision: str | None = None) -> set[int]:
+    eos = GenerationConfig.from_pretrained(
+        model_id, revision=revision
+    ).eos_token_id
+
     if eos is None:
         eos = tokenizer.eos_token_id
     if isinstance(eos, int):
@@ -45,6 +48,7 @@ class OursServer:
             token_budget=args.token_budget,
             dtype=torch.float16,
             quantization=quantization,
+            model_revision=getattr(args, "model_revision", None),
             full_graph_threshold=getattr(args, "full_graph_threshold", Scheduler.FULL_GRAPH_TOKEN_THRESHOLD),
             piecewise_token_step=getattr(args, "piecewise_token_step", Scheduler.PIECEWISE_TOKEN_STEP),
         )
@@ -86,8 +90,11 @@ class VllmServer:
         if max_model_len is not None:
             overrides["max_model_len"] = max_model_len
         start = time.perf_counter()
+        revision = getattr(args, "model_revision", None)
         self.engine = build_async_vllm_engine(
             model=args.model,
+            revision=revision,
+            tokenizer_revision=revision,
             max_num_seqs=args.max_active_requests,
             max_num_batched_tokens=args.token_budget,
             quantization=quantization,

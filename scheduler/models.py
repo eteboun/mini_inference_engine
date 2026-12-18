@@ -2,6 +2,30 @@ from collections import Counter
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 
+
+@dataclass(frozen=True)
+class SchedulerConfig:
+    model_id: str
+    model_revision: str | None
+    eos_token_ids: tuple[int, ...]
+    max_new_tokens: int
+    max_active_requests: int
+    page_size: int
+    token_budget: int
+    dtype: str
+    quantization: str | None
+    full_graph_threshold: int
+    piecewise_token_step: int
+    n_slots: int
+    n_pages: int
+    kv_cache_capacity: int
+    max_decode_batch_size: int
+    min_token_bucket: int
+    decode_batch_buckets: tuple[int, ...]
+    full_token_buckets: tuple[int, ...]
+    piecewise_token_buckets: tuple[int, ...]
+
+
 @dataclass
 class Request:
     future: Future

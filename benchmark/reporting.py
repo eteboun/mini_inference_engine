@@ -1,10 +1,7 @@
 """Serving result tables and benchmark provenance helpers."""
 
 import dataclasses
-import subprocess
 from pathlib import Path
-
-import torch
 
 from benchmark.metrics import OverallMetrics, RequestMetrics, TimedResult
 from scheduler.models import ComponentInitStats, InitStats, GeneralStats
@@ -18,32 +15,6 @@ class ServeResult:
     output: list[TimedResult]
     init: InitStats
     run: GeneralStats | None = None
-
-
-def git_state() -> dict[str, str | bool]:
-    def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", *args],
-            cwd=RESULTS_DIR.parent,
-            capture_output=True,
-            text=True
-        ).stdout.strip()
-
-    return {
-        "commit": git("rev-parse", "--short", "HEAD"),
-        "dirty": bool(git("-c", "core.autocrlf=true", "status", "--porcelain", "--untracked-files=no")),
-    }
-
-
-def environment(engine: str) -> dict[str, str | None]:
-    env = {
-        "torch": torch.__version__,
-        "gpu": torch.cuda.get_device_name() if torch.cuda.is_available() else None,
-    }
-    if engine.startswith("vllm"):
-        import vllm
-        env["vllm"] = vllm.__version__
-    return env
 
 
 def latency_table(summary: OverallMetrics) -> dict:

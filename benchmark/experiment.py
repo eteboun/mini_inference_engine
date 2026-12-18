@@ -19,6 +19,8 @@ class ServingSettings:
     kind: str
     rate: float | str
     model: str
+    model_revision: str | None
+    resolved_model_revision: str
     n_requests: int
     repeats: int
     warmup_requests: int
