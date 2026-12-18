@@ -57,7 +57,7 @@ class Scheduler:
         self.eos_token_ids = frozenset(eos_token_ids)
 
         self.n_pages = math.ceil(self.KV_CACHE_CAPACITY / page_size)
-        if self._required_pages(1, True) > self.n_pages - 1:
+        if self._required_pages(max_new_tokens) > self.n_pages - 1:
             raise ValueError(
                 f"max_new_tokens can't need more than {self.n_pages - 1} pages."
             )
@@ -154,16 +154,8 @@ class Scheduler:
             step
         ))
 
-    def _required_pages(
-            self,
-            prompt_len: int,
-            total: bool
-    ) -> int:
-        L = prompt_len + (self.max_new_tokens if total else 0)
-        if L % self.page_size == 0:
-            L += 1
-
-        return math.ceil(L / self.page_size)
+    def _required_pages(self, token_count: int) -> int:
+        return (token_count + self.page_size - 1) // self.page_size
 
     def _validate_palloc(
             self,
@@ -359,10 +351,7 @@ class Scheduler:
             prompt_len = len(req.prompt) + len(req.new_tokens)
             required_budget = min(rem_budget, prompt_len)
 
-            required_pages = self._required_pages(
-                required_budget,
-                total=False
-            )
+            required_pages = self._required_pages(required_budget)
 
             if required_pages > len(self._empty_pages) - sum(new_required_pages):
                 self._preempt_accepted_request(req)
@@ -460,7 +449,8 @@ class Scheduler:
                 "Empty prompts are not allowed."
             ))
 
-        elif self._required_pages(l, total=True) > self.n_pages - 1:
+        # The last generated token is returned before it can enter the KV cache.
+        elif self._required_pages(l + self.max_new_tokens - 1) > self.n_pages - 1:
             fut.set_exception(ValueError(
                 "Possible amount of tokens exceeds available pages."
             ))
@@ -553,9 +543,7 @@ class Scheduler:
 
             else:
                 allocated_budget = min(current_budget, req.uncached_token_count())
-                required_page_count = math.ceil(
-                    (req.kv_len + allocated_budget) / self.page_size
-                ) - len(req.pages)
+                required_page_count = self._required_pages(req.kv_len + allocated_budget) - len(req.pages)
 
                 page_counts.append(required_page_count)
 
