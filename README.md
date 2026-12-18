@@ -143,11 +143,31 @@ vLLM adapter. Its higher submission lag affected measured TTFT.
 
 ### CUDA graph token threshold
 
-The current 128-token cutoff comes from earlier Qwen2.5-0.5B replay measurements.
-Recent Qwen2.5-1.5B FP16 runs at batch sizes 1 and 2 showed about 2% piecewise
-overhead at 64 tokens without padding. At 32 real tokens with a 64-token full
-bucket, piecewise was about 3% faster. An end-to-end comparison of current
-routing and piecewise-only mixed routing is pending.
+The default 128-token cutoff comes from earlier Qwen2.5-0.5B replay
+measurements. In Qwen2.5-1.5B FP16 replay tests, piecewise was about 2%
+slower at 64 tokens without padding and about 3% faster at 32 real tokens
+when the full graph padded to 64.
+
+A serving A/B on Qwen2.5-1.5B-Instruct FP16 compared the default cutoff with
+`--full-graph-threshold 0`, which routes all mixed steps through piecewise
+graphs. Both settings used the same model snapshot, mixed workload of 128
+requests, warmup prompts, and arrival schedule for each pair. The run used
+four active request slots, a 256-token budget, and a piecewise step of 32.
+
+| Metric | Threshold 128 | Threshold 0 |
+|---|---:|---:|
+| Median throughput at 8 requests/s | 218.27 tok/s | 217.93 tok/s |
+| Median throughput at 16 requests/s | 215.06 tok/s | 217.62 tok/s |
+| Engine startup with an empty compile cache | 600.1 s | 265.1 s |
+| Engine startup with a reused compile cache | 147.9 s | 125.2 s |
+
+Engine p99 TTFT differed by less than 3% in each matched pair. With an empty
+compile cache, peak PyTorch reserved memory was 5,326 MiB at threshold 128
+and 5,302 MiB at threshold 0. These results favor threshold 0 for this 1.5B
+serving workload, primarily because startup is faster.
+
+Measured at commit `2676603`. The local experiment report is under
+`results/qwen15b-mixed-ab-20261218-130540Z/report.html`.
 
 ### FP8 projections
 
