@@ -6,6 +6,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,6 +28,35 @@ from scheduler.setup_measurement import measure_setup_stage
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 WARMUP_REPLAYS = 5
 MIB = 2 ** 20
+
+
+@dataclass(frozen=True)
+class StepTimeSettings:
+    model: str
+    dtype: str
+    token_count: int
+    batch_size: int
+    full_bucket: int
+    piecewise_bucket: int
+    context: int
+    iters: int
+    repeats: int
+    warmup_replays: int
+
+
+@dataclass(frozen=True)
+class StepTimeMeasurement:
+    B: int
+    T: int
+    full_bucket: int
+    piecewise_bucket: int
+    full_ms: float
+    full_sd: float
+    piecewise_ms: float
+    piecewise_sd: float
+    setup_stages: list[dict[str, str | int | float]]
+    cuda_setup_peak: dict[str, int]
+    graph_init_total_s: float
 
 
 def timed(
@@ -254,8 +284,8 @@ def main() -> None:
     timestamp = datetime.now(timezone.utc)
     experiment_dir = args.experiment_dir or args.results_dir / f"{experiment_name}-{timestamp:%Y%m%d-%H%M%S-%f}Z"
     contracts = dict(
-        config_contract=BenchmarkConfig,
-        result_contract=BenchmarkResult,
+        settings_contract=StepTimeSettings,
+        record_contract=StepTimeMeasurement,
         report_renderer=render_benchmark_report,
     )
     if experiment_dir.exists():

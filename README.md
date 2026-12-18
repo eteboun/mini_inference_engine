@@ -23,7 +23,7 @@ The serving benchmark uses the separately installed `benchmark-framework` packag
 Install the tested framework revision into the benchmark environment:
 
 ```bash
-uv pip install --python ~/vllm-venv/bin/python "git+https://github.com/eteboun/benchmark-framework.git@f03b91a2d496edd61f13fa270079483c3bc5c406"
+uv pip install --python ~/vllm-venv/bin/python "git+https://github.com/eteboun/benchmark-framework.git@358adcf7a951cc2fda57011317071581179232ef"
 ```
 
 Run from the repository root. The benchmark runs each engine in its own process.
@@ -40,7 +40,7 @@ existing experiment or create one at a specific path.
 ```text
 results/<short-title>-<timestamp>/
   config.json        # experiment metadata
-  contracts/         # configuration and result schemas
+  contracts/         # settings.json and record.json schemas
   benchmarks/
     <engine-workload-rate-run>/
       config.json    # settings, note, Git revision, and environment

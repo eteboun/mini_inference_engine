@@ -1,10 +1,10 @@
 """Data contracts and report adapters for the serving experiment."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
 
-from benchmark_framework.benchmark import BenchmarkConfig, JsonValue, ResultTable
+from benchmark_framework.benchmark import JsonValue, ResultTable
 from benchmark_framework.experiment import Experiment
 
 from benchmark.metrics import OverallMetrics, TimedResult
@@ -35,11 +35,6 @@ class ServingSettings:
     piecewise_token_step: int | None = None
 
 
-@dataclass(frozen=True, kw_only=True)
-class ServingConfig(BenchmarkConfig):
-    settings: ServingSettings
-
-
 @dataclass
 class ServingMeasurement:
     repeat: int
@@ -53,16 +48,10 @@ class ServingMeasurement:
     requests: list[TimedResult]
 
 
-@dataclass
-class ServingResult:
-    tables: list[ResultTable] = field(default_factory=list)
-    records: list[ServingMeasurement] = field(default_factory=list)
-
-
 def open_serving_experiment(path: Path, *, title: str | None = None) -> Experiment:
     contracts = dict(
-        config_contract=ServingConfig,
-        result_contract=ServingResult,
+        settings_contract=ServingSettings,
+        record_contract=ServingMeasurement,
         report_renderer=render_benchmark_report,
     )
     if title is not None and not path.exists():

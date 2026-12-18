@@ -12,10 +12,10 @@ from tempfile import TemporaryDirectory
 
 from transformers import AutoTokenizer
 
-from benchmark_framework.benchmark import BenchmarkResult
+from benchmark_framework.benchmark import BenchmarkConfig
 
 from benchmark.experiment import (
-    ServingConfig, ServingMeasurement, ServingSettings, open_serving_experiment,
+    ServingMeasurement, ServingSettings, open_serving_experiment,
     serving_run_stats, serving_tables, write_experiment_report,
 )
 from benchmark.metrics import OverallMetrics, summarize
@@ -183,11 +183,11 @@ def run_engine(args: argparse.Namespace) -> None:
             key = (kind, rate)
             if key not in runs:
                 rate_label = f"{rate:g}".replace(".", "p").replace("+", "").replace("-", "m")
-                config = ServingConfig(
+                config = BenchmarkConfig(
                     benchmark="serving",
                     short_title=f"{engine}-{kind}-rate-{rate_label}",
                     note=args.note,
-                    settings=ServingSettings(
+                    settings=asdict(ServingSettings(
                         engine=engine,
                         kind=kind,
                         rate="inf" if math.isinf(rate) else rate,
@@ -206,11 +206,11 @@ def run_engine(args: argparse.Namespace) -> None:
                         vllm_max_model_len=args.vllm_max_model_len if engine.startswith("vllm") else None,
                         full_graph_threshold=args.full_graph_threshold if engine in ("ours", "ours-fp8") else None,
                         piecewise_token_step=args.piecewise_token_step if engine in ("ours", "ours-fp8") else None,
-                    ),
+                    )),
                     git=provenance,
                     environment=run_environment,
                 )
-                runs[key] = experiment.start_benchmark(config, BenchmarkResult())
+                runs[key] = experiment.start_benchmark(config)
                 measurements[key] = {}
 
             metrics = asdict(summary)
@@ -228,7 +228,7 @@ def run_engine(args: argparse.Namespace) -> None:
                 run_stats=serving_run_stats(serve_result.run),
                 requests=serve_result.output,
             )
-            experiment.update_benchmark(runs[key], BenchmarkResult(records=[asdict(measurement)]))
+            experiment.update_benchmark(runs[key], records=[asdict(measurement)])
             group = measurements[key]
             group[repeat] = (summary, serve_result)
             if len(group) == args.repeats:
