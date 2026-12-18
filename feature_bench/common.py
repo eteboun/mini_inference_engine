@@ -24,8 +24,13 @@ def build_kv(model, n_slots: int) -> KVStorage:
         dtype=torch.float16
     )
 
+def assign_pages(
+        kv: KVStorage,
+        slot_ids: list[int],
+        pages_per_slot: int,
+        context: int = 0
+) -> None:
 
-def assign_pages(kv: KVStorage, slot_ids: list[int], pages_per_slot: int, context: int = 0) -> None:
     kv.reset(list(range(kv.n_slots)))
     for slot in slot_ids:
         start = 1 + (slot - 1) * pages_per_slot
