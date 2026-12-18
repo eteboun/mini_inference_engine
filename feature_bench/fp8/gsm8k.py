@@ -72,7 +72,7 @@ def run_worker(engine: str, args: argparse.Namespace) -> None:
         argparse.Namespace(
             model=args.model,
             max_new_tokens=args.max_new_tokens,
-            n_slots=args.n_slots,
+            max_active_requests=args.n_slots - 1,  # GSM8K's CLI counts the padding slot.
             page_size=PAGE_SIZE,
             token_budget=args.token_budget,
         ),

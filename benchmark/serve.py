@@ -40,7 +40,7 @@ class OursServer:
             model_id=args.model,
             eos_token_ids=eos_token_ids,
             max_new_tokens=args.max_new_tokens,
-            n_slots=args.n_slots,
+            max_active_requests=args.max_active_requests,
             page_size=args.page_size,
             token_budget=args.token_budget,
             dtype=torch.float16,
@@ -88,7 +88,7 @@ class VllmServer:
         start = time.perf_counter()
         self.engine = build_async_vllm_engine(
             model=args.model,
-            max_num_seqs=args.n_slots - 1,
+            max_num_seqs=args.max_active_requests,
             max_num_batched_tokens=args.token_budget,
             quantization=quantization,
             **overrides,

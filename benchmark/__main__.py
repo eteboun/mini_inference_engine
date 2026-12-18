@@ -41,7 +41,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--n-requests", type=int, default=500)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-new-tokens", type=int, default=128)
-    parser.add_argument("--n-slots", type=int, default=33)
+    parser.add_argument("--max-active-requests", type=int, default=Scheduler.MAX_DECODE_BATCH_SIZE)
     parser.add_argument("--page-size", type=int, default=16)
     parser.add_argument("--token-budget", type=int, default=1024)
     parser.add_argument(
@@ -57,12 +57,27 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--worker-engine", choices=ENGINES, default=None)
     parser.add_argument("--experiment-dir", type=Path, help="Create or add runs to this serving experiment.")
     args = parser.parse_args()
+    if args.max_active_requests < 1:
+        parser.error("--max-active-requests must be positive")
+    if args.max_new_tokens < 1:
+        parser.error("--max-new-tokens must be positive")
+    if args.token_budget < 1:
+        parser.error("--token-budget must be positive")
+    if args.warmup_requests < 0:
+        parser.error("--warmup-requests must be non-negative")
+
     selected_engines = [args.worker_engine] if args.worker_engine else args.engines
     if any(engine in ("ours", "ours-fp8") for engine in selected_engines):
-        if not 0 <= args.full_graph_threshold < args.token_budget:
-            parser.error("--full-graph-threshold must be non-negative and less than --token-budget")
-        if args.piecewise_token_step <= 0 or args.token_budget % args.piecewise_token_step != 0:
-            parser.error("--piecewise-token-step must be positive and divide --token-budget")
+        try:
+            Scheduler.validate_config(
+                max_new_tokens=args.max_new_tokens,
+                max_active_requests=args.max_active_requests,
+                token_budget=args.token_budget,
+                full_graph_threshold=args.full_graph_threshold,
+                piecewise_token_step=args.piecewise_token_step,
+            )
+        except ValueError as error:
+            parser.error(str(error))
 
     if not re.fullmatch(
         r"[a-z0-9]+(?:-[a-z0-9]+)*",
@@ -181,7 +196,7 @@ def run_engine(args: argparse.Namespace) -> None:
                         repeats=args.repeats,
                         warmup_requests=args.warmup_requests,
                         max_new_tokens=args.max_new_tokens,
-                        n_slots=args.n_slots,
+                        max_active_requests=args.max_active_requests,
                         page_size=args.page_size,
                         token_budget=args.token_budget,
                         seed=args.seed,

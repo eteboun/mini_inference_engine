@@ -23,7 +23,7 @@ def main() -> None:
         model_id=MODEL_ID,
         eos_token_ids=load_eos_token_ids(MODEL_ID, tokenizer),
         max_new_tokens=args.max_new_tokens,
-        n_slots=2,
+        max_active_requests=1,
         page_size=16,
         token_budget=Scheduler.FULL_GRAPH_TOKEN_THRESHOLD + Scheduler.PIECEWISE_TOKEN_STEP,
         dtype=torch.float16,

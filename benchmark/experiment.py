@@ -23,7 +23,7 @@ class ServingSettings:
     repeats: int
     warmup_requests: int
     max_new_tokens: int
-    n_slots: int
+    max_active_requests: int
     page_size: int
     token_budget: int
     seed: int
