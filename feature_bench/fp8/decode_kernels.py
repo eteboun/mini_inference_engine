@@ -14,7 +14,7 @@ from torch.profiler import ProfilerActivity, profile
 from common import MODEL_ID
 from feature_bench.common import assign_pages, build_kv, save_report
 from model_loader import build_model
-from feature_bench.token_threshold.gemm_token_steps import read_trace_events
+from feature_bench.profiling import read_trace_events
 from scheduler.decode_module import DecodeModule
 
 

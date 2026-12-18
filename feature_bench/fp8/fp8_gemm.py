@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from common import MODEL_ID
 from feature_bench.common import save_report
 from model_loader import build_model
-from feature_bench.token_threshold.gemm_token_steps import first_layer_projections, measure_replay, profile_kernels
+from feature_bench.profiling import first_layer_projections, measure_replay, profile_kernels
 from quant.core import get_scale, quantize
 
 
