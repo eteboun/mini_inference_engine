@@ -176,9 +176,8 @@ The serving path can replace merged Q/K/V, output, and MLP projections with
 `Fp8Linear`. It calibrates fixed input scales on a separate prompt set.
 Attention, KV storage, and `lm_head` use FP16.
 
-Historical 0.5B reports include [decode replay](feature_bench/fp8/results/20261104-132929_decode_kernels.html),
-[logits agreement](feature_bench/fp8/results/20261105-205850_correctness.html),
-and [GSM8K accuracy](feature_bench/fp8/results/20261107-115603_gsm8k.html).
+The standalone FP8 benchmarks and historical 0.5B reports are in the local
+`benchmark-archive/fp8/` directory. The main benchmark supports `--engines ours-fp8`.
 In the GSM8K run, the custom engine generated 5,091 tokens/s with FP8 versus
 4,147 with FP16, while accuracy was 47.5% versus 49.3%.
 
