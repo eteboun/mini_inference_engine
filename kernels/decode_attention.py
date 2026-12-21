@@ -1,14 +1,8 @@
-# GQA decode attention (tek query token): K/V P parçaya bölünür (split-KV),
-# load kernel'i parça başına kısmi softmax üretir, merge kernel'i birleştirir.
-# host: attn.core.decode_gqa_attention
 import triton
 import triton.language as tl
 
 
-# GQA load ve merge kernel'lerinin gövdesi ASCII olmalı: torch.compile (inductor)
-# kernel kaynağını ayrı bir dosyaya kopyalıyor, Windows'ta o dosyayı sistem kodlamasıyla
-# (cp1254) yazıp UTF-8 okumaya çalışıyor, Türkçe karakter olunca kernel yüklenemiyor
-# ("@jit functions should be defined in a Python file")
+# Keep kernel bodies ASCII to avoid encoding errors when Inductor reloads generated source on Windows.
 @triton.jit
 def decode_gqa_attention_kernel_load(
     Q, K, V,

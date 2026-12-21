@@ -1,11 +1,12 @@
 import json
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
 import torch
 
-from benchmark.reporting import environment, git_state
-from feature_bench.html_report import render_report
+from benchmark.shared.config import environment, git_state
+from benchmark.html_report import render_report
 from kv_cache.storage import KVStorage
 
 
@@ -23,8 +24,13 @@ def build_kv(model, n_slots: int) -> KVStorage:
         dtype=torch.float16
     )
 
+def assign_pages(
+        kv: KVStorage,
+        slot_ids: list[int],
+        pages_per_slot: int,
+        context: int = 0
+) -> None:
 
-def assign_pages(kv: KVStorage, slot_ids: list[int], pages_per_slot: int, context: int = 0) -> None:
     kv.reset(list(range(kv.n_slots)))
     for slot in slot_ids:
         start = 1 + (slot - 1) * pages_per_slot
@@ -45,8 +51,8 @@ def save_report(
         "title": title,
         "benchmark": name,
         "timestamp": now.isoformat(timespec="seconds"),
-        "git": git_state(),
-        "env": environment("ours"),
+        "git": asdict(git_state()),
+        "env": environment("ours").to_dict("ours"),
         "settings": settings,
         "tables": tables,
     }

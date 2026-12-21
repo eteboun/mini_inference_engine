@@ -10,16 +10,19 @@ from transformers import AutoModelForCausalLM
 
 CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
 REFERENCE_DIR = CACHE_HOME / "inference" / "references"
+REFERENCE_DTYPE = torch.float16
 
 
 def generate_references(
         model_id: str,
         requests: list[list[int]],
         eos_token_ids: list[int],
-        max_new_tokens: int
+        max_new_tokens: int,
+        *,
+        revision: str | None = None,
 ) -> list[list[int]]:
     model = AutoModelForCausalLM.from_pretrained(
-        model_id, dtype=torch.float16
+        model_id, dtype=REFERENCE_DTYPE, revision=revision
     ).to("cuda").eval()
 
     references = []
@@ -51,19 +54,29 @@ def load_references(
         model_id: str,
         requests: list[list[int]],
         eos_token_ids: set[int],
-        max_new_tokens: int
+        max_new_tokens: int,
+        *,
+        revision: str | None = None,
 ) -> list[list[int]]:
     eos = sorted(eos_token_ids)
-    key = hashlib.sha256(
-        json.dumps([requests, eos, max_new_tokens]).encode()
-    ).hexdigest()[:16]
+    cache_inputs = [requests, eos, max_new_tokens]
+    if revision is not None:
+        cache_inputs.append(revision)
+
+    key = hashlib.sha256(json.dumps(cache_inputs).encode()).hexdigest()[:16]
     path = REFERENCE_DIR / model_id.replace("/", "--") / f"{key}.json"
 
     if path.exists():
         with open(path) as f:
             return json.load(f)
 
-    references = generate_references(model_id, requests, eos, max_new_tokens)
+    references = generate_references(
+        model_id,
+        requests,
+        eos,
+        max_new_tokens,
+        revision=revision
+    )
 
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:

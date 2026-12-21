@@ -2,6 +2,30 @@ from collections import Counter
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 
+
+@dataclass(frozen=True)
+class SchedulerConfig:
+    model_id: str
+    model_revision: str | None
+    eos_token_ids: tuple[int, ...]
+    max_new_tokens: int
+    max_active_requests: int
+    page_size: int
+    token_budget: int
+    dtype: str
+    quantization: str | None
+    full_graph_threshold: int
+    piecewise_token_step: int
+    n_slots: int
+    n_pages: int
+    kv_cache_capacity: int
+    max_decode_batch_size: int
+    min_token_bucket: int
+    decode_batch_buckets: tuple[int, ...]
+    full_token_buckets: tuple[int, ...]
+    piecewise_token_buckets: tuple[int, ...]
+
+
 @dataclass
 class Request:
     future: Future
@@ -32,9 +56,12 @@ class RequestResult:
 @dataclass
 class ComponentInitStats:
     seconds: float
-    memory: int
     memory_allocated: int
     memory_reserved: int
+    peak_memory_allocated: int
+    peak_memory_reserved: int
+    start_memory_allocated: int
+    start_memory_reserved: int
 
 
 @dataclass
@@ -43,8 +70,9 @@ class InitStats:
     calibration_seconds: float | None = None
     model: ComponentInitStats | None = None
     kv_cache: ComponentInitStats | None = None
-    piecewise: ComponentInitStats | None = None
-    full: ComponentInitStats | None = None
+    piecewise_mixed: ComponentInitStats | None = None
+    full_mixed: ComponentInitStats | None = None
+    decode: ComponentInitStats | None = None
 
 
 @dataclass

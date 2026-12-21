@@ -10,7 +10,7 @@ from transformers.models.qwen2.modeling_qwen2 import (
 from kernels.decode_attention import (
     decode_gqa_attention_kernel_load, decode_attention_kernel_merge
 )
-from kernels.prefill_attention import mixed_gqa_attention_kernel
+from kernels.mixed_attention import mixed_gqa_attention_kernel
 from quant.core import Fp8Linear
 
 

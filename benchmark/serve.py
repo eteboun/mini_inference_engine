@@ -9,15 +9,18 @@ from transformers import GenerationConfig
 
 from benchmark.client import benchmark
 from benchmark.reporting import ServeResult
-from scheduler.models import InitStats, GeneralStats
+from scheduler.models import InitStats
 from scheduler.scheduler import Scheduler
 
 ENGINES = ["ours", "ours-fp8", "vllm", "vllm-fp8"]
 QUANTIZATION = {"ours-fp8": "fp8", "vllm-fp8": "fp8_per_tensor"}
 
 
-def load_eos_token_ids(model_id: str, tokenizer) -> set[int]:
-    eos = GenerationConfig.from_pretrained(model_id).eos_token_id
+def load_eos_token_ids(model_id: str, tokenizer, *, revision: str | None = None) -> set[int]:
+    eos = GenerationConfig.from_pretrained(
+        model_id, revision=revision
+    ).eos_token_id
+
     if eos is None:
         eos = tokenizer.eos_token_id
     if isinstance(eos, int):
@@ -40,17 +43,20 @@ class OursServer:
             model_id=args.model,
             eos_token_ids=eos_token_ids,
             max_new_tokens=args.max_new_tokens,
-            n_slots=args.n_slots,
+            max_active_requests=args.max_active_requests,
             page_size=args.page_size,
             token_budget=args.token_budget,
             dtype=torch.float16,
-            quantization=quantization
+            quantization=quantization,
+            model_revision=getattr(args, "model_revision", None),
+            full_graph_threshold=getattr(args, "full_graph_threshold", Scheduler.FULL_GRAPH_TOKEN_THRESHOLD),
+            piecewise_token_step=getattr(args, "piecewise_token_step", Scheduler.PIECEWISE_TOKEN_STEP),
         )
         self.thread = threading.Thread(target=self.engine.loop, daemon=True)
         self.thread.start()
 
     def serve(self, requests: list[list[int]], arrivals: list[float]) -> ServeResult:
-        self.engine.tracker.run = GeneralStats()
+        self.engine.reset_run_stats()
 
         output = asyncio.run(
             benchmark(
@@ -84,9 +90,12 @@ class VllmServer:
         if max_model_len is not None:
             overrides["max_model_len"] = max_model_len
         start = time.perf_counter()
+        revision = getattr(args, "model_revision", None)
         self.engine = build_async_vllm_engine(
             model=args.model,
-            max_num_seqs=args.n_slots - 1,
+            revision=revision,
+            tokenizer_revision=revision,
+            max_num_seqs=args.max_active_requests,
             max_num_batched_tokens=args.token_budget,
             quantization=quantization,
             **overrides,

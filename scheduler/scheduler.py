@@ -6,12 +6,12 @@ from concurrent.futures import Future, InvalidStateError
 import torch
 from typing import ClassVar
 from scheduler.executor import CudaGraphExecutor
-from scheduler.models import Request, RequestResult, Tracker
+from scheduler.models import GeneralStats, Request, RequestResult, SchedulerConfig, Tracker
 
 
 class Scheduler:
 
-    DECODE_BATCH_BUCKETS: ClassVar[tuple] = (1, 2, 4, 8, 16, 32)
+    MAX_DECODE_BATCH_SIZE: ClassVar[int] = 32
     KV_CACHE_CAPACITY: ClassVar[int] = 32768
     MIN_TOKEN_BUCKET: ClassVar[int] = 16
     FULL_GRAPH_TOKEN_THRESHOLD: ClassVar[int] = 128
@@ -24,75 +24,84 @@ class Scheduler:
             model_id: str,
             eos_token_ids: set[int],
             max_new_tokens: int,
-            n_slots: int,
+            max_active_requests: int,
             page_size: int,
             token_budget: int,
             dtype: torch.dtype,
-            quantization: str | None = None
+            quantization: str | None = None,
+            full_graph_threshold: int = FULL_GRAPH_TOKEN_THRESHOLD,
+            piecewise_token_step: int = PIECEWISE_TOKEN_STEP,
+            model_revision: str | None = None,
     ) -> None:
 
         init_start = time.perf_counter()
 
-        if n_slots <= 1:
-            raise ValueError(
-                "n_slots must be greater than 1."
-            )
-
-        if n_slots - 1 > self.DECODE_BATCH_BUCKETS[-1]:
-            raise ValueError(
-                "n_slots can't be larger than largest bucket size."
-            )
-
-        if max_new_tokens <= 0:
-            raise ValueError(
-                "max_new_tokens must be positive."
-            )
+        self.validate_config(
+            max_new_tokens=max_new_tokens,
+            max_active_requests=max_active_requests,
+            token_budget=token_budget,
+            full_graph_threshold=full_graph_threshold,
+            piecewise_token_step=piecewise_token_step,
+        )
 
         if not eos_token_ids:
             raise ValueError(
                 "eos_token_ids must not be empty."
             )
 
-        if token_budget <= n_slots - 1:
-            raise ValueError(
-                "token_budget must be greater than n_slots - 1."
-            )
-
-        if token_budget <= self.FULL_GRAPH_TOKEN_THRESHOLD:
-            raise ValueError(
-                "token_budget must be greater than FULL_GRAPH_TOKEN_THRESHOLD."
-            )
-
-        if token_budget % self.PIECEWISE_TOKEN_STEP != 0:
-            raise ValueError(
-                "token_budget must be a multiple of PIECEWISE_TOKEN_STEP."
-            )
-
         self.max_new_tokens = max_new_tokens
-        self.n_slots = n_slots
+        self.n_slots = max_active_requests + 1  # Slot 0 is reserved for padding.
         self.page_size = page_size
         self.token_budget = token_budget
+        self.full_graph_threshold = full_graph_threshold
+        self.piecewise_token_step = piecewise_token_step
         self.eos_token_ids = frozenset(eos_token_ids)
 
         self.n_pages = math.ceil(self.KV_CACHE_CAPACITY / page_size)
-        if self._required_pages(1, True) > self.n_pages - 1:
+        if self._required_pages(max_new_tokens) > self.n_pages - 1:
             raise ValueError(
                 f"max_new_tokens can't need more than {self.n_pages - 1} pages."
             )
 
+        decode_batch_buckets = self._decode_batch_buckets()
+        full_token_buckets = self._full_token_buckets()
+        piecewise_token_buckets = self._piecewise_token_buckets()
+        self.config = SchedulerConfig(
+            model_id=model_id,
+            model_revision=model_revision,
+            eos_token_ids=tuple(sorted(self.eos_token_ids)),
+            max_new_tokens=self.max_new_tokens,
+            max_active_requests=max_active_requests,
+            page_size=self.page_size,
+            token_budget=self.token_budget,
+            dtype=str(dtype),
+            quantization=quantization,
+            full_graph_threshold=self.full_graph_threshold,
+            piecewise_token_step=self.piecewise_token_step,
+            n_slots=self.n_slots,
+            n_pages=self.n_pages,
+            kv_cache_capacity=self.KV_CACHE_CAPACITY,
+            max_decode_batch_size=self.MAX_DECODE_BATCH_SIZE,
+            min_token_bucket=self.MIN_TOKEN_BUCKET,
+            decode_batch_buckets=tuple(decode_batch_buckets),
+            full_token_buckets=tuple(full_token_buckets),
+            piecewise_token_buckets=tuple(piecewise_token_buckets),
+        )
         self.executor = CudaGraphExecutor(
             model_id=model_id,
+            model_revision=model_revision,
             dtype=dtype,
             kv_cache_capacity=self.KV_CACHE_CAPACITY,
-            n_slots=n_slots,
+            n_slots=self.n_slots,
             page_size=page_size,
-            batch_sizes=self._batch_buckets(),
-            full_token_counts=self._full_token_buckets(),
-            piecewise_token_counts=self._piecewise_token_buckets(),
+            batch_sizes=decode_batch_buckets,
+            full_token_counts=full_token_buckets,
+            piecewise_token_counts=piecewise_token_buckets,
             quantization=quantization,
         )
         self.kv_cache = self.executor.kv_cache
         self.tracker = Tracker(init=self.executor.init_stats)
+        self.reset_run_stats()
 
         self.requests = queue.Queue()
         self.preempted: list[Request] = []
@@ -109,47 +118,70 @@ class Scheduler:
 
         self.tracker.init.total_seconds = time.perf_counter() - init_start
 
+    @classmethod
+    def validate_config(
+        cls,
+        *,
+        max_new_tokens: int,
+        max_active_requests: int,
+        token_budget: int,
+        full_graph_threshold: int,
+        piecewise_token_step: int,
+    ) -> None:
+        if max_active_requests < 1:
+            raise ValueError("max_active_requests must be positive.")
+        if max_active_requests > cls.MAX_DECODE_BATCH_SIZE:
+            raise ValueError("max_active_requests cannot exceed the largest decode batch bucket.")
+        if max_new_tokens <= 0:
+            raise ValueError("max_new_tokens must be positive.")
+        if token_budget <= max_active_requests:
+            raise ValueError("token_budget must be greater than max_active_requests.")
+        if not 0 <= full_graph_threshold < token_budget:
+            raise ValueError("full_graph_threshold must be non-negative and less than token_budget.")
+        if piecewise_token_step <= 0:
+            raise ValueError("piecewise_token_step must be positive.")
+        if token_budget % piecewise_token_step != 0:
+            raise ValueError("token_budget must be a multiple of piecewise_token_step.")
+
+    def reset_run_stats(self) -> None:
+        self.tracker.run = GeneralStats(executor=self.executor.new_run_stats())
+
     def _reset_occupancy(self) -> None:
         self._empty_pages: set[int] = self.page_ids - {self.kv_cache.unused_idx}
         self._empty_slots: set[int] = self.slot_ids - {self.kv_cache.unused_idx}
         self._filled_slots: set[int] = set()
 
-    def _batch_buckets(self) -> list[int]:
-        sizes = []
-        for size in self.DECODE_BATCH_BUCKETS:
-            sizes.append(size)
-            if size >= self.n_slots - 1:
-                break
+    def _decode_batch_buckets(self) -> list[int]:
+        sizes = [1]
+        while sizes[-1] < self.n_slots - 1:
+            sizes.append(min(sizes[-1] * 2, self.MAX_DECODE_BATCH_SIZE))
 
         return sizes
 
     def _full_token_buckets(self) -> list[int]:
+        if self.full_graph_threshold == 0:
+            return []
+
         sizes = []
         size = self.MIN_TOKEN_BUCKET
-        while size < self.FULL_GRAPH_TOKEN_THRESHOLD:
+        while size < self.full_graph_threshold:
             sizes.append(size)
             size *= 2
 
-        sizes.append(self.FULL_GRAPH_TOKEN_THRESHOLD)
+        sizes.append(self.full_graph_threshold)
         return sizes
 
     def _piecewise_token_buckets(self) -> list[int]:
+        step = self.piecewise_token_step
+        first_bucket = (self.full_graph_threshold // step + 1) * step
         return list(range(
-            self.FULL_GRAPH_TOKEN_THRESHOLD + self.PIECEWISE_TOKEN_STEP,
-            self.token_budget + self.PIECEWISE_TOKEN_STEP,
-            self.PIECEWISE_TOKEN_STEP
+            first_bucket,
+            self.token_budget + step,
+            step
         ))
 
-    def _required_pages(
-            self,
-            prompt_len: int,
-            total: bool
-    ) -> int:
-        L = prompt_len + (self.max_new_tokens if total else 0)
-        if L % self.page_size == 0:
-            L += 1
-
-        return math.ceil(L / self.page_size)
+    def _required_pages(self, token_count: int) -> int:
+        return (token_count + self.page_size - 1) // self.page_size
 
     def _validate_palloc(
             self,
@@ -345,10 +377,7 @@ class Scheduler:
             prompt_len = len(req.prompt) + len(req.new_tokens)
             required_budget = min(rem_budget, prompt_len)
 
-            required_pages = self._required_pages(
-                required_budget,
-                total=False
-            )
+            required_pages = self._required_pages(required_budget)
 
             if required_pages > len(self._empty_pages) - sum(new_required_pages):
                 self._preempt_accepted_request(req)
@@ -446,7 +475,8 @@ class Scheduler:
                 "Empty prompts are not allowed."
             ))
 
-        elif self._required_pages(l, total=True) > self.n_pages - 1:
+        # The last generated token is returned before it can enter the KV cache.
+        elif self._required_pages(l + self.max_new_tokens - 1) > self.n_pages - 1:
             fut.set_exception(ValueError(
                 "Possible amount of tokens exceeds available pages."
             ))
@@ -539,9 +569,7 @@ class Scheduler:
 
             else:
                 allocated_budget = min(current_budget, req.uncached_token_count())
-                required_page_count = math.ceil(
-                    (req.kv_len + allocated_budget) / self.page_size
-                ) - len(req.pages)
+                required_page_count = self._required_pages(req.kv_len + allocated_budget) - len(req.pages)
 
                 page_counts.append(required_page_count)
 

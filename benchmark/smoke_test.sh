@@ -13,5 +13,5 @@ export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$HOME/.cache/torchind
     --rates 8 inf \
     --repeats 2 \
     --n-requests 32 \
-    --n-slots 5 \
+    --max-active-requests 4 \
     --token-budget 256

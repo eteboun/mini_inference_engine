@@ -65,6 +65,18 @@ def render_report(report: dict) -> str:
     return render_page(report["title"], "".join(render_sections(report, "h2")))
 
 
+def render_benchmark_report(config: dict, result: dict) -> str:
+    return render_report({
+        "title": config["short_title"],
+        "benchmark": config["benchmark"],
+        "timestamp": config["timestamp"],
+        "git": config["git"],
+        "env": config["environment"],
+        "settings": {"note": config["note"], **config["settings"]},
+        "tables": result["tables"],
+    })
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("inputs", type=Path, nargs="+")
