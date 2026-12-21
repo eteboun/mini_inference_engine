@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from benchmark_framework.experiment import Experiment
 
-from benchmark.reference import load_references
+from benchmark.reference import REFERENCE_DTYPE, load_references
 from benchmark.workload import WorkloadInfo, build_workload
 
 
@@ -31,6 +31,10 @@ def load_or_create_workload(
         "model_revision": model_revision,
         "max_new_tokens": max_new_tokens,
     }
+
+    if not warmup:
+        metadata["reference_dtype"] = str(REFERENCE_DTYPE).removeprefix("torch.")
+
     stem = "workload-warmup" if warmup else f"workload-{kind}"
     prepared = None
     for index in count(1):
@@ -76,6 +80,10 @@ def load_or_create_workload(
             key: value for key, value in document["metadata"].items()
             if key not in ("kind", "seed")
         }
+
+        if not warmup:
+            saved_metadata.setdefault("reference_dtype", "float16")
+
         if (
             saved_metadata == metadata
             and document["info"]["kind"] == kind

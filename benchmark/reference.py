@@ -10,6 +10,7 @@ from transformers import AutoModelForCausalLM
 
 CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
 REFERENCE_DIR = CACHE_HOME / "inference" / "references"
+REFERENCE_DTYPE = torch.float16
 
 
 def generate_references(
@@ -21,7 +22,7 @@ def generate_references(
         revision: str | None = None,
 ) -> list[list[int]]:
     model = AutoModelForCausalLM.from_pretrained(
-        model_id, dtype=torch.float16, revision=revision
+        model_id, dtype=REFERENCE_DTYPE, revision=revision
     ).to("cuda").eval()
 
     references = []
