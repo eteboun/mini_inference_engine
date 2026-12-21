@@ -1,0 +1,88 @@
+{
+  "benchmark": "serving",
+  "short_title": "ours-mixed-rate-8-repeat-1",
+  "note": "",
+  "settings": {
+    "model": {
+      "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+      "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "resolved_model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+    },
+    "workload": {
+      "kind": "mixed",
+      "n_requests": 128,
+      "prompt_seed": 0,
+      "workload_artifact": "artifacts/workload-mixed.json",
+      "warmup_requests": 8,
+      "warmup_artifact": "artifacts/workload-warmup.json"
+    },
+    "client_parameters": {
+      "request_rate": 8.0,
+      "arrival_policy": "poisson",
+      "arrival_seed_base": 0
+    },
+    "engine_config": {
+      "engine": "ours",
+      "max_new_tokens": 64,
+      "scheduler": {
+        "eos_token_ids": [
+          151643,
+          151645
+        ],
+        "max_active_requests": 4,
+        "page_size": 16,
+        "token_budget": 256,
+        "dtype": "torch.float16",
+        "quantization": null,
+        "full_graph_threshold": 0,
+        "piecewise_token_step": 32,
+        "n_slots": 5,
+        "n_pages": 2048,
+        "kv_cache_capacity": 32768,
+        "max_decode_batch_size": 32,
+        "min_token_bucket": 16,
+        "decode_batch_buckets": [
+          1,
+          2,
+          4
+        ],
+        "full_token_buckets": [],
+        "piecewise_token_buckets": [
+          32,
+          64,
+          96,
+          128,
+          160,
+          192,
+          224,
+          256
+        ]
+      },
+      "vllm": null
+    },
+    "run_parameters": {
+      "repeats": 1,
+      "repeat_in_separate_processes": true,
+      "effective_trim": 0.05,
+      "cache_state": "cold",
+      "process_repeat": 1
+    }
+  },
+  "git": {
+    "commit": "52f1a7facf7a38fe2644b39541ca6131337a1cce",
+    "dirty": false
+  },
+  "environment": {
+    "python": "3.12.15",
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "gpu_driver_version": "616.92",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.17.0",
+    "numpy": "2.3.5",
+    "triton": "3.7.1",
+    "benchmark-framework": "0.1.0"
+  },
+  "timestamp": "2026-12-21T07:30:01.211973+00:00",
+  "schema_version": 1,
+  "run_id": "ours-mixed-rate-8-repeat-1_20261221-073001-211973Z"
+}

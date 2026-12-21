@@ -1,0 +1,63 @@
+{
+  "benchmark": "serving",
+  "short_title": "vllm-mixed-rate-16-repeat-1",
+  "note": "",
+  "settings": {
+    "model": {
+      "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+      "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "resolved_model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+    },
+    "workload": {
+      "kind": "mixed",
+      "n_requests": 128,
+      "prompt_seed": 0,
+      "workload_artifact": "artifacts/workload-mixed.json",
+      "warmup_requests": 8,
+      "warmup_artifact": "artifacts/workload-warmup.json"
+    },
+    "client_parameters": {
+      "request_rate": 16.0,
+      "arrival_policy": "poisson",
+      "arrival_seed_base": 0
+    },
+    "engine_config": {
+      "engine": "vllm",
+      "max_new_tokens": 64,
+      "scheduler": null,
+      "vllm": {
+        "max_num_seqs": 4,
+        "max_num_batched_tokens": 256,
+        "gpu_memory_utilization": 0.5,
+        "max_model_len": 1088,
+        "quantization": null,
+        "dtype": "torch.float16",
+        "tokenizer_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+      }
+    },
+    "run_parameters": {
+      "repeats": 1,
+      "repeat_in_separate_processes": true,
+      "effective_trim": 0.05,
+      "cache_state": "cold",
+      "process_repeat": 1
+    }
+  },
+  "git": {
+    "commit": "52f1a7facf7a38fe2644b39541ca6131337a1cce",
+    "dirty": false
+  },
+  "environment": {
+    "python": "3.12.15",
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "gpu_driver_version": "616.92",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.17.0",
+    "numpy": "2.3.5",
+    "vllm": "0.31.0",
+    "benchmark-framework": "0.1.0"
+  },
+  "timestamp": "2026-12-21T07:49:03.367721+00:00",
+  "schema_version": 1,
+  "run_id": "vllm-mixed-rate-16-repeat-1_20261221-074903-367721Z"
+}

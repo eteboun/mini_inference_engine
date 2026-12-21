@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/ServingMeasurement_0",
+  "$defs": {
+    "JsonValue_1": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue_1"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue_1"
+          }
+        }
+      ]
+    },
+    "ComponentInitStats_3": {
+      "type": "object",
+      "properties": {
+        "seconds": {
+          "type": "number"
+        },
+        "memory_allocated": {
+          "type": "integer"
+        },
+        "memory_reserved": {
+          "type": "integer"
+        },
+        "peak_memory_allocated": {
+          "type": "integer"
+        },
+        "peak_memory_reserved": {
+          "type": "integer"
+        },
+        "start_memory_allocated": {
+          "type": "integer"
+        },
+        "start_memory_reserved": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seconds",
+        "memory_allocated",
+        "memory_reserved",
+        "peak_memory_allocated",
+        "peak_memory_reserved",
+        "start_memory_allocated",
+        "start_memory_reserved"
+      ],
+      "additionalProperties": false
+    },
+    "InitStats_2": {
+      "type": "object",
+      "properties": {
+        "total_seconds": {
+          "type": "number"
+        },
+        "calibration_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComponentInitStats_3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kv_cache": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComponentInitStats_3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "piecewise_mixed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComponentInitStats_3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "full_mixed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComponentInitStats_3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComponentInitStats_3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "RequestResult_5": {
+      "type": "object",
+      "properties": {
+        "new_tokens": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "t_arrival": {
+          "type": "number"
+        },
+        "t_first": {
+          "type": "number"
+        },
+        "t_end": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "new_tokens",
+        "t_arrival",
+        "t_first",
+        "t_end"
+      ],
+      "additionalProperties": false
+    },
+    "TimedResult_4": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/RequestResult_5"
+        },
+        "planned": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "result",
+        "planned"
+      ],
+      "additionalProperties": false
+    },
+    "ServingMeasurement_0": {
+      "type": "object",
+      "properties": {
+        "repeat": {
+          "type": "integer"
+        },
+        "arrival_seed": {
+          "type": "integer"
+        },
+        "n_short": {
+          "type": "integer"
+        },
+        "n_long": {
+          "type": "integer"
+        },
+        "mean_prompt_tokens": {
+          "type": "number"
+        },
+        "metrics": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue_1"
+          }
+        },
+        "init": {
+          "$ref": "#/$defs/InitStats_2"
+        },
+        "run_stats": {
+          "anyOf": [
+            {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue_1"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TimedResult_4"
+          }
+        }
+      },
+      "required": [
+        "repeat",
+        "arrival_seed",
+        "n_short",
+        "n_long",
+        "mean_prompt_tokens",
+        "metrics",
+        "init",
+        "run_stats",
+        "requests"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

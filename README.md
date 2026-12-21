@@ -1,6 +1,6 @@
 # inference
 
-**Work in progress.** A from-scratch LLM serving engine for Qwen2.5, built as a
+A from-scratch LLM serving engine for Qwen2.5, built as a
 learning project. It uses Triton attention, paged KV caching, continuous batching,
 chunked prefill, and CUDA graphs. Generation uses greedy decoding. The serving
 benchmark defaults to Qwen2.5-0.5B-Instruct, and recent graph experiments also use
@@ -129,18 +129,28 @@ count and batch size. Use `--experiment-dir` to extend an experiment. Both
 buckets match the real token count by default. Use `--full-bucket` or
 `--piecewise-bucket-step` to test padding.
 
-Other scripts in [`feature_bench/`](feature_bench/) cover logits agreement,
-kernel profiling, FP8 projections, decode replay, and GSM8K accuracy.
-
 ## Results
 
 ### Serving benchmark against vLLM
 
-The [historical serving report](results/20261102-142549/report.html) compares
-Qwen2.5-0.5B-Instruct on short, long, and mixed workloads. At unlimited arrival
-rate, the custom engine reached 4,036 vs. 2,432 tokens/s on short prompts and
-2,658 vs. 2,123 tokens/s on mixed prompts. The run used the earlier synchronous
-vLLM adapter. Its higher submission lag affected measured TTFT.
+The [Qwen2.5-1.5B serving report](results/qwen15b-mixed-four-engines-20261221-072456-190989Z/report.html)
+compares the custom engine and async vLLM in FP16 and FP8. Each engine ran
+128 mixed requests at 8 and 16 requests/s, with two repeats per rate. The runs
+used four active request slots, a 256-token budget, and up to 64 generated
+tokens per request. The custom engine used piecewise graphs for all mixed
+steps. vLLM ran with `gpu_memory_utilization=0.5`.
+
+| Engine | Throughput at 8 req/s | Throughput at 16 req/s | Exact matches out of 128 |
+|---|---:|---:|---:|
+| Ours FP16 | 215–218 tok/s | 212–215 tok/s | 119–122 |
+| Ours FP8 | 316–326 tok/s | 319–331 tok/s | 29–33 |
+| vLLM FP16 | 202–207 tok/s | 201 tok/s | 117–119 |
+| vLLM FP8 | 241–254 tok/s | 237–251 tok/s | 31–34 |
+
+Throughput excludes the first and last six arrivals in each repeat. Exact
+matches cover all 128 requests and compare generated token sequences against
+the Hugging Face FP16 reference. FP8 increased throughput and reduced exact
+agreement with that reference for both engines.
 
 ### CUDA graph token threshold
 
@@ -175,11 +185,6 @@ Measured at commit `2676603`. The local experiment report is under
 The serving path can replace merged Q/K/V, output, and MLP projections with
 `Fp8Linear`. It calibrates fixed input scales on a separate prompt set.
 Attention, KV storage, and `lm_head` use FP16.
-
-The standalone FP8 benchmarks and historical 0.5B reports are in the local
-`benchmark-archive/fp8/` directory. The main benchmark supports `--engines ours-fp8`.
-In the GSM8K run, the custom engine generated 5,091 tokens/s with FP8 versus
-4,147 with FP16, while accuracy was 47.5% versus 49.3%.
 
 ## Known gaps
 

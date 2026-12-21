@@ -1,0 +1,355 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/ServingRunSettings_0",
+  "$defs": {
+    "ModelSettings_1": {
+      "type": "object",
+      "properties": {
+        "model_id": {
+          "type": "string"
+        },
+        "model_revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resolved_model_revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "model_id",
+        "model_revision",
+        "resolved_model_revision"
+      ],
+      "additionalProperties": false
+    },
+    "WorkloadSettings_2": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "short",
+            "long",
+            "mixed"
+          ]
+        },
+        "n_requests": {
+          "type": "integer"
+        },
+        "prompt_seed": {
+          "type": "integer"
+        },
+        "workload_artifact": {
+          "type": "string"
+        },
+        "warmup_requests": {
+          "type": "integer"
+        },
+        "warmup_artifact": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "n_requests",
+        "prompt_seed",
+        "workload_artifact",
+        "warmup_requests"
+      ],
+      "additionalProperties": false
+    },
+    "ClientParameters_3": {
+      "type": "object",
+      "properties": {
+        "request_rate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "enum": [
+                "inf"
+              ]
+            }
+          ]
+        },
+        "arrival_policy": {
+          "enum": [
+            "poisson",
+            "all_at_once"
+          ]
+        },
+        "arrival_seed_base": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "request_rate",
+        "arrival_policy",
+        "arrival_seed_base"
+      ],
+      "additionalProperties": false
+    },
+    "SchedulerSettings_5": {
+      "type": "object",
+      "properties": {
+        "eos_token_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "max_active_requests": {
+          "type": "integer"
+        },
+        "page_size": {
+          "type": "integer"
+        },
+        "token_budget": {
+          "type": "integer"
+        },
+        "dtype": {
+          "type": "string"
+        },
+        "quantization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "full_graph_threshold": {
+          "type": "integer"
+        },
+        "piecewise_token_step": {
+          "type": "integer"
+        },
+        "n_slots": {
+          "type": "integer"
+        },
+        "n_pages": {
+          "type": "integer"
+        },
+        "kv_cache_capacity": {
+          "type": "integer"
+        },
+        "max_decode_batch_size": {
+          "type": "integer"
+        },
+        "min_token_bucket": {
+          "type": "integer"
+        },
+        "decode_batch_buckets": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "full_token_buckets": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "piecewise_token_buckets": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      },
+      "required": [
+        "eos_token_ids",
+        "max_active_requests",
+        "page_size",
+        "token_budget",
+        "dtype",
+        "quantization",
+        "full_graph_threshold",
+        "piecewise_token_step",
+        "n_slots",
+        "n_pages",
+        "kv_cache_capacity",
+        "max_decode_batch_size",
+        "min_token_bucket",
+        "decode_batch_buckets",
+        "full_token_buckets",
+        "piecewise_token_buckets"
+      ],
+      "additionalProperties": false
+    },
+    "VllmSettings_6": {
+      "type": "object",
+      "properties": {
+        "max_num_seqs": {
+          "type": "integer"
+        },
+        "max_num_batched_tokens": {
+          "type": "integer"
+        },
+        "gpu_memory_utilization": {
+          "type": "number"
+        },
+        "max_model_len": {
+          "type": "integer"
+        },
+        "quantization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dtype": {
+          "type": "string"
+        },
+        "tokenizer_revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "max_num_seqs",
+        "max_num_batched_tokens",
+        "gpu_memory_utilization",
+        "max_model_len",
+        "quantization",
+        "dtype",
+        "tokenizer_revision"
+      ],
+      "additionalProperties": false
+    },
+    "EngineConfig_4": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "enum": [
+            "ours",
+            "ours-fp8",
+            "vllm",
+            "vllm-fp8"
+          ]
+        },
+        "max_new_tokens": {
+          "type": "integer"
+        },
+        "scheduler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SchedulerSettings_5"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vllm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VllmSettings_6"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "engine",
+        "max_new_tokens"
+      ],
+      "additionalProperties": false
+    },
+    "RunParameters_7": {
+      "type": "object",
+      "properties": {
+        "repeats": {
+          "type": "integer"
+        },
+        "repeat_in_separate_processes": {
+          "type": "boolean"
+        },
+        "effective_trim": {
+          "type": "number"
+        },
+        "cache_state": {
+          "enum": [
+            "cold",
+            "reused",
+            "unknown"
+          ]
+        },
+        "process_repeat": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "repeats",
+        "repeat_in_separate_processes",
+        "effective_trim",
+        "cache_state"
+      ],
+      "additionalProperties": false
+    },
+    "ServingRunSettings_0": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/ModelSettings_1"
+        },
+        "workload": {
+          "$ref": "#/$defs/WorkloadSettings_2"
+        },
+        "client_parameters": {
+          "$ref": "#/$defs/ClientParameters_3"
+        },
+        "engine_config": {
+          "$ref": "#/$defs/EngineConfig_4"
+        },
+        "run_parameters": {
+          "$ref": "#/$defs/RunParameters_7"
+        }
+      },
+      "required": [
+        "model",
+        "workload",
+        "client_parameters",
+        "engine_config",
+        "run_parameters"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

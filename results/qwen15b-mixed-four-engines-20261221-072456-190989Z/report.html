@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>qwen15b-mixed-four-engines</title>
+<style>
+  body { margin: 0; background: #f3f5fa; color: #17243a; font: 16px/1.55 system-ui, sans-serif; }
+  main { max-width: 75rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+  h1 { line-height: 1.15; margin: 0 0 .75rem; }
+  p { white-space: pre-wrap; }
+  .table-wrap { overflow-x: auto; border: 1px solid #dce3ef; border-radius: .75rem; }
+  table { border-collapse: collapse; width: 100%; background: #fff; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: .65rem .85rem; border-bottom: 1px solid #dce3ef; }
+  th { background: #192b47; color: #fff; }
+  td { white-space: pre-wrap; overflow-wrap: anywhere; }
+  tbody tr:last-child td { border-bottom: 0; }
+  a { color: #254c81; }
+</style>
+</head>
+<body>
+<main>
+  <h1>qwen15b-mixed-four-engines</h1>
+  <p>Compare serving settings. Each run contains repeats for one engine, workload, and arrival rate.</p>
+  <div class="table-wrap">
+<table><thead><tr><th scope="col">Run</th><th scope="col">client_parameters.request_rate</th><th scope="col">engine_config.engine</th><th scope="col">engine_config.scheduler</th><th scope="col">engine_config.scheduler.decode_batch_buckets</th><th scope="col">engine_config.scheduler.dtype</th><th scope="col">engine_config.scheduler.eos_token_ids</th><th scope="col">engine_config.scheduler.full_graph_threshold</th><th scope="col">engine_config.scheduler.full_token_buckets</th><th scope="col">engine_config.scheduler.kv_cache_capacity</th><th scope="col">engine_config.scheduler.max_active_requests</th><th scope="col">engine_config.scheduler.max_decode_batch_size</th><th scope="col">engine_config.scheduler.min_token_bucket</th><th scope="col">engine_config.scheduler.n_pages</th><th scope="col">engine_config.scheduler.n_slots</th><th scope="col">engine_config.scheduler.page_size</th><th scope="col">engine_config.scheduler.piecewise_token_buckets</th><th scope="col">engine_config.scheduler.piecewise_token_step</th><th scope="col">engine_config.scheduler.quantization</th><th scope="col">engine_config.scheduler.token_budget</th><th scope="col">engine_config.vllm</th><th scope="col">engine_config.vllm.dtype</th><th scope="col">engine_config.vllm.gpu_memory_utilization</th><th scope="col">engine_config.vllm.max_model_len</th><th scope="col">engine_config.vllm.max_num_batched_tokens</th><th scope="col">engine_config.vllm.max_num_seqs</th><th scope="col">engine_config.vllm.quantization</th><th scope="col">engine_config.vllm.tokenizer_revision</th><th scope="col">run_parameters.cache_state</th><th scope="col">run_parameters.process_repeat</th><th scope="col">Median tokens/s</th><th scope="col">Median mean engine TTFT (ms)</th><th scope="col">Median mean send lag (ms)</th></tr></thead><tbody><tr><td><a href="benchmarks/ours-fp8-mixed-rate-16-repeat-1_20261221-074112-458795Z/report.html">ours-fp8-mixed-rate-16-repeat-1_20261221-074112-458795Z</a></td><td>16.0</td><td>ours-fp8</td><td>—</td><td>[
+  1,
+  2,
+  4
+]</td><td>torch.float16</td><td>[
+  151643,
+  151645
+]</td><td>0</td><td>[]</td><td>32768</td><td>4</td><td>32</td><td>16</td><td>2048</td><td>5</td><td>16</td><td>[
+  32,
+  64,
+  96,
+  128,
+  160,
+  192,
+  224,
+  256
+]</td><td>32</td><td>fp8</td><td>256</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>cold</td><td>1</td><td>319.36648782685074</td><td>4608.063791775804</td><td>0.9537145647065135</td></tr><tr><td><a href="benchmarks/ours-fp8-mixed-rate-16-repeat-2_20261221-074549-413780Z/report.html">ours-fp8-mixed-rate-16-repeat-2_20261221-074549-413780Z</a></td><td>16.0</td><td>ours-fp8</td><td>—</td><td>[
+  1,
+  2,
+  4
+]</td><td>torch.float16</td><td>[
+  151643,
+  151645
+]</td><td>0</td><td>[]</td><td>32768</td><td>4</td><td>32</td><td>16</td><td>2048</td><td>5</td><td>16</td><td>[
+  32,
+  64,
+  96,
+  128,
+  160,
+  192,
+  224,
+  256
+]</td><td>32</td><td>fp8</td><td>256</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>reused</td><td>2</td><td>331.2264971270227</td><td>4625.374432982779</td><td>0.8959173122187575</td></tr><tr><td><a href="benchmarks/ours-fp8-mixed-rate-8-repeat-1_20261221-074052-677487Z/report.html">ours-fp8-mixed-rate-8-repeat-1_20261221-074052-677487Z</a></td><td>8.0</td><td>ours-fp8</td><td>—</td><td>[
+  1,
+  2,
+  4
+]</td><td>torch.float16</td><td>[
+  151643,
+  151645
+]</td><td>0</td><td>[]</td><td>32768</td><td>4</td><td>32</td><td>16</td><td>2048</td><td>5</td><td>16</td><td>[
+  32,
+  64,
+  96,
+  128,
+  160,
+  192,
+  224,
+  256
+]</td><td>32</td><td>fp8</td><td>256</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>cold</td><td>1</td><td>316.4632444465601</td><td>672.3743275086251</td><td>1.0052620257126896</td></tr><tr><td><a href="benchmarks/ours-fp8-mixed-rate-8-repeat-2_20261221-074529-969158Z/report.html">ours-fp8-mixed-rate-8-repeat-2_20261221-074529-969158Z</a></td><td>8.0</td><td>ours-fp8</td><td>—</td><td>[
+  1,
+  2,
+  4
+]</td><td>torch.float16</td><td>[
+  151643,
+  151645
+]</td><td>0</td><td>[]</td><td>32768</td><td>4</td><td>32</td><td>16</td><td>2048</td><td>5</td><td>16</td><td>[
+  32,
+  64,
+  96,
+  128,
+  160,
+  192,
+  224,
+  256
+]</td><td>32</td><td>fp8</td><td>256</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>reused</td><td>2</td><td>326.1368044574215</td><td>1108.850387163784</td><td>0.9748644953529508</td></tr><tr><td><a href="benchmarks/ours-mixed-rate-16-repeat-1_20261221-073031-129764Z/report.html">ours-mixed-rate-16-repeat-1_20261221-073031-129764Z</a></td><td>16.0</td><td>ours</td><td>—</td><td>[
+  1,
+  2,
+  4
+]</td><td>torch.float16</td><td>[
+  151643,
+  151645
+]</td><td>0</td><td>[]</td><td>32768</td><td>4</td><td>32</td><td>16</td><td>2048</td><td>5</td><td>16</td><td>[
+  32,
+  64,
+  96,
+  128,
+  160,
+  192,
+  224,
+  256
+]</td><td>32</td><td>null</td><td>256</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>cold</td><td>1</td><td>212.0609323768792</td><td>9316.304510930993</td><td>0.9761450817458008</td></tr><tr><td><a href="benchmarks/ours-mixed-rate-16-repeat-2_20261221-073401-498109Z/report.html">ours-mixed-rate-16-repeat-2_20261221-073401-498109Z</a></td><td>16.0</td><td>ours</td><td>—</td><td>[
+  1,
+  2,
+  4
+]</td><td>torch.float16</td><td>[
+  151643,
+  151645
+]</td><td>0</td><td>[]</td><td>32768</td><td>4</td><td>32</td><td>16</td><td>2048</td><td>5</td><td>16</td><td>[
+  32,
+  64,
+  96,
+  128,
+  160,
+  192,
+  224,
+  256
+]</td><td>32</td><td>null</td><td>256</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>reused</td><td>2</td><td>214.75578430565056</td><td>9431.403552137963</td><td>0.8061756481593279</td></tr><tr><td><a href="benchmarks/ours-mixed-rate-8-repeat-1_20261221-073001-211973Z/report.html">ours-mixed-rate-8-repeat-1_20261221-073001-211973Z</a></td><td>8.0</td><td>ours</td><td>—</td><td>[
+  1,
+  2,
+  4
+]</td><td>torch.float16</td><td>[
+  151643,
+  151645
+]</td><td>0</td><td>[]</td><td>32768</td><td>4</td><td>32</td><td>16</td><td>2048</td><td>5</td><td>16</td><td>[
+  32,
+  64,
+  96,
+  128,
+  160,
+  192,
+  224,
+  256
+]</td><td>32</td><td>null</td><td>256</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>cold</td><td>1</td><td>215.27739002291256</td><td>4689.217096836163</td><td>0.9605879140273264</td></tr><tr><td><a href="benchmarks/ours-mixed-rate-8-repeat-2_20261221-073331-655981Z/report.html">ours-mixed-rate-8-repeat-2_20261221-073331-655981Z</a></td><td>8.0</td><td>ours</td><td>—</td><td>[
+  1,
+  2,
+  4
+]</td><td>torch.float16</td><td>[
+  151643,
+  151645
+]</td><td>0</td><td>[]</td><td>32768</td><td>4</td><td>32</td><td>16</td><td>2048</td><td>5</td><td>16</td><td>[
+  32,
+  64,
+  96,
+  128,
+  160,
+  192,
+  224,
+  256
+]</td><td>32</td><td>null</td><td>256</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>reused</td><td>2</td><td>218.17264672399992</td><td>5272.7858398017715</td><td>0.8945440815985986</td></tr><tr><td><a href="benchmarks/vllm-fp8-mixed-rate-16-repeat-1_20261221-075452-257625Z/report.html">vllm-fp8-mixed-rate-16-repeat-1_20261221-075452-257625Z</a></td><td>16.0</td><td>vllm-fp8</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>torch.float16</td><td>0.5</td><td>1088</td><td>256</td><td>4</td><td>fp8_per_tensor</td><td>989aa7980e4cf806f80c7fef2b1adb7bc71aa306</td><td>cold</td><td>1</td><td>250.75255828090843</td><td>7140.670370801719</td><td>0.8161268750302105</td></tr><tr><td><a href="benchmarks/vllm-fp8-mixed-rate-16-repeat-2_20261221-075706-394247Z/report.html">vllm-fp8-mixed-rate-16-repeat-2_20261221-075706-394247Z</a></td><td>16.0</td><td>vllm-fp8</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>torch.float16</td><td>0.5</td><td>1088</td><td>256</td><td>4</td><td>fp8_per_tensor</td><td>989aa7980e4cf806f80c7fef2b1adb7bc71aa306</td><td>reused</td><td>2</td><td>237.04302244165905</td><td>8146.77464581894</td><td>0.7886671309404784</td></tr><tr><td><a href="benchmarks/vllm-fp8-mixed-rate-8-repeat-1_20261221-075426-979448Z/report.html">vllm-fp8-mixed-rate-8-repeat-1_20261221-075426-979448Z</a></td><td>8.0</td><td>vllm-fp8</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>torch.float16</td><td>0.5</td><td>1088</td><td>256</td><td>4</td><td>fp8_per_tensor</td><td>989aa7980e4cf806f80c7fef2b1adb7bc71aa306</td><td>cold</td><td>1</td><td>254.4796523987566</td><td>2851.552558844897</td><td>0.8214522844088511</td></tr><tr><td><a href="benchmarks/vllm-fp8-mixed-rate-8-repeat-2_20261221-075639-467720Z/report.html">vllm-fp8-mixed-rate-8-repeat-2_20261221-075639-467720Z</a></td><td>8.0</td><td>vllm-fp8</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>torch.float16</td><td>0.5</td><td>1088</td><td>256</td><td>4</td><td>fp8_per_tensor</td><td>989aa7980e4cf806f80c7fef2b1adb7bc71aa306</td><td>reused</td><td>2</td><td>240.8764776814009</td><td>4056.7984191551786</td><td>0.8426486678892051</td></tr><tr><td><a href="benchmarks/vllm-mixed-rate-16-repeat-1_20261221-074903-367721Z/report.html">vllm-mixed-rate-16-repeat-1_20261221-074903-367721Z</a></td><td>16.0</td><td>vllm</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>torch.float16</td><td>0.5</td><td>1088</td><td>256</td><td>4</td><td>null</td><td>989aa7980e4cf806f80c7fef2b1adb7bc71aa306</td><td>cold</td><td>1</td><td>200.8332872737717</td><td>9835.439376060345</td><td>0.7523539608161532</td></tr><tr><td><a href="benchmarks/vllm-mixed-rate-16-repeat-2_20261221-075125-921557Z/report.html">vllm-mixed-rate-16-repeat-2_20261221-075125-921557Z</a></td><td>16.0</td><td>vllm</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>torch.float16</td><td>0.5</td><td>1088</td><td>256</td><td>4</td><td>null</td><td>989aa7980e4cf806f80c7fef2b1adb7bc71aa306</td><td>reused</td><td>2</td><td>201.34522275317926</td><td>10311.725754672385</td><td>0.7691381311689901</td></tr><tr><td><a href="benchmarks/vllm-mixed-rate-8-repeat-1_20261221-074831-996329Z/report.html">vllm-mixed-rate-8-repeat-1_20261221-074831-996329Z</a></td><td>8.0</td><td>vllm</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>torch.float16</td><td>0.5</td><td>1088</td><td>256</td><td>4</td><td>null</td><td>989aa7980e4cf806f80c7fef2b1adb7bc71aa306</td><td>cold</td><td>1</td><td>201.59618210252242</td><td>5753.009269077688</td><td>0.8180124392499143</td></tr><tr><td><a href="benchmarks/vllm-mixed-rate-8-repeat-2_20261221-075054-253351Z/report.html">vllm-mixed-rate-8-repeat-2_20261221-075054-253351Z</a></td><td>8.0</td><td>vllm</td><td>null</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>torch.float16</td><td>0.5</td><td>1088</td><td>256</td><td>4</td><td>null</td><td>989aa7980e4cf806f80c7fef2b1adb7bc71aa306</td><td>reused</td><td>2</td><td>206.50527360837148</td><td>5983.418826560354</td><td>0.748679883231332</td></tr></tbody></table>
+  </div>
+</main>
+</body>
+</html>
